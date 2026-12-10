@@ -157,9 +157,24 @@ async function withKokoro(): Promise<Spoken> {
       clips.push(new Float32Array(0));
       continue;
     }
-    const audio = await tts.generate(words, { voice });
-    rate = audio.sampling_rate;
-    clips.push(audio.audio);
+    // Kokoro reads at most ~510 phoneme tokens per call and silently drops the rest, so a long
+    // step was cut off mid-sentence. Read it a sentence at a time and join the pieces.
+    // Split only where the punctuation is followed by a space, so "20.9", "0.65" and "e.g." stay whole.
+    const sentences = words.split(/(?<=[.!?])\s+|(?<=[.!?]["')\]])\s+/).map((s) => s.trim()).filter(Boolean);
+    const parts: Float32Array[] = [];
+    for (const sentence of sentences) {
+      const audio = await tts.generate(sentence, { voice });
+      rate = audio.sampling_rate;
+      parts.push(audio.audio, new Float32Array(Math.round(0.15 * rate)));
+    }
+    const length = parts.reduce((sum, p) => sum + p.length, 0);
+    const clip = new Float32Array(length);
+    let offset = 0;
+    for (const p of parts) {
+      clip.set(p, offset);
+      offset += p.length;
+    }
+    clips.push(clip);
   }
   const gap = Math.round(STEP_GAP_SECONDS * rate);
   const total = clips.reduce((sum, clip) => sum + clip.length + gap, 0);
@@ -251,7 +266,9 @@ const stampFile = Bun.file(`${dir}/.narration`);
 // rewritten (a board edit from a script, a regenerated lesson) gets its cues back for free.
 const timingFile = Bun.file(`${dir}/.narration.json`);
 type Timing = { stamp: string; file: string; voice: string; seconds: number; timeline: number[]; chars: number[][] };
-if ((await Bun.file(`${dir}/lesson.mp3`).exists()) && (await stampFile.exists()) && (await stampFile.text()).trim() === stamp) {
+// ElevenLabs records lesson.mp3 and Kokoro records lesson.wav; either one can be reused.
+const recorded = (await Bun.file(`${dir}/lesson.mp3`).exists()) || (await Bun.file(`${dir}/lesson.wav`).exists());
+if (recorded && (await stampFile.exists()) && (await stampFile.text()).trim() === stamp) {
   const saved = (await timingFile.exists()) ? ((await timingFile.json().catch(() => null)) as Timing | null) : null;
   if (saved && saved.stamp === stamp) {
     spoken = {
