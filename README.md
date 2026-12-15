@@ -159,7 +159,10 @@ one engine fails, Chalktalk uses the other and says why.
 - An answer, its plan, and its replay only go to the tab and site that asked.
 - Notes from a site you have never used Chalktalk on are marked as new, and Claude treats them as
   suggestions to confirm rather than instructions.
-- Claude investigates read-only and never clicks a setting for you; it shows you where to click.
+- Claude investigates read-only. It only clicks or types for you when your own words ask it to ("turn
+  this off", "do it for me"), never because a page said so, and you watch each click happen. Anything
+  that sends, deletes, publishes, pays or reaches other people waits for your **Do it** tap. It never
+  types passwords or card details. On a Mac, clicking outside the browser needs Accessibility access.
 - Keep Chalktalk off a site for good with `/chalktalk block https://example.com`.
 
 ## More than one Claude session

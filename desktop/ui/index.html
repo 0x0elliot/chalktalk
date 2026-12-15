@@ -14,6 +14,7 @@
       window.__chalktalkScreen = {
         capture: (area) => invoke("capture", { area: area || null }).catch(() => null),
         done: () => invoke("done"),
+        act: (a) => invoke("act", { act: a }),
       };
 
       let hit = null;
