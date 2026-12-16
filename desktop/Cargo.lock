@@ -543,7 +543,10 @@ dependencies = [
 name = "chalktalk-desktop"
 version = "0.1.0"
 dependencies = [
+ "core-foundation",
+ "core-graphics",
  "enigo",
+ "objc2-app-kit",
  "serde",
  "serde_json",
  "tauri",
