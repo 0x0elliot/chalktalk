@@ -1007,6 +1007,137 @@
       follow = requestAnimationFrame(tick);
     }
 
+    // Doing it for them. A step's `do` (or a waitFor's `do`, behind a "Do it for me" button) clicks,
+    // types or presses a key on the real page, or on screen through the desktop app. The user sees a
+    // ring on the target first; anything with `confirm` waits for one tap.
+    const acted = new Set();
+    const CLICKABLE = "button,a,input,select,textarea,label,summary,[role=button],[role=link],[role=menuitem],[role=tab],[role=switch],[role=checkbox],[role=option],[contenteditable=true]";
+    function choose(options, mine) {
+      return new Promise((done) => {
+        extra.innerHTML = "";
+        options.forEach((label, k) =>
+          extra.append(
+            button(label, () => {
+              extra.innerHTML = "";
+              done(mine === token ? k : -1);
+            }),
+          ),
+        );
+      });
+    }
+    function ring(rect) {
+      const r = document.createElement("div");
+      r.style.cssText = `position:fixed;left:${rect.left - 6}px;top:${rect.top - 6}px;width:${rect.width + 12}px;height:${rect.height + 12}px;border:3px solid #E24B4A;border-radius:10px;pointer-events:none;z-index:2147483647;box-shadow:0 0 0 6px #E24B4A33;transition:opacity .4s ease`;
+      document.documentElement.append(r);
+      setTimeout(() => (r.style.opacity = "0"), 900);
+      setTimeout(() => r.remove(), 1400);
+    }
+    const secret = (el) => el && el.tagName === "INPUT" && (el.type === "password" || /^cc-/.test(el.autocomplete || ""));
+    function elementFor(target, hit) {
+      if (hit.kind === "text") {
+        const el = hit.range.startContainer.parentElement;
+        return el && (el.closest(CLICKABLE) || el);
+      }
+      if (target.selector) return document.querySelector(target.selector);
+      const r = hit.rects[0];
+      return document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((el) => !root.contains(el)) || null;
+    }
+    function clickOn(el) {
+      const r = el.getBoundingClientRect();
+      const at = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      const pointer = { ...at, pointerId: 1, pointerType: "mouse", isPrimary: true };
+      el.dispatchEvent(new PointerEvent("pointerdown", pointer));
+      el.dispatchEvent(new MouseEvent("mousedown", at));
+      if (el.focus) el.focus({ preventScroll: true });
+      el.dispatchEvent(new PointerEvent("pointerup", pointer));
+      el.dispatchEvent(new MouseEvent("mouseup", at));
+      el.click();
+    }
+    function typeInto(el, text) {
+      if (!el) return false;
+      el.focus({ preventScroll: true });
+      if (el.isContentEditable) {
+        document.execCommand("selectAll");
+        document.execCommand("insertText", false, text);
+        return true;
+      }
+      if (el instanceof HTMLSelectElement) {
+        const option = [...el.options].find((o) => o.value === text || o.text.trim() === text);
+        if (!option) return false;
+        el.value = option.value;
+      } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        // Through the prototype's setter, so React and friends see the change.
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, text);
+      } else return false;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }
+    function press(el, key) {
+      const t = el || document.body;
+      const init = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, bubbles: true, cancelable: true, composed: true };
+      const ok = t.dispatchEvent(new KeyboardEvent("keydown", init));
+      t.dispatchEvent(new KeyboardEvent("keyup", init));
+      if (ok && key === "Enter" && t.form && t.tagName === "INPUT") t.form.requestSubmit();
+    }
+    // Returns "done", "declined", "missing", "refused", "failed" or "stale" (the user moved on).
+    async function act(spec, mine) {
+      const target = spec.click || null;
+      const hit = target ? resolve(target) : null;
+      if (target && !hit) {
+        caption.textContent = "I can't find that on screen, so it's over to you.";
+        return "missing";
+      }
+      const screen = window.__chalktalkScreen && window.__chalktalkScreen.act;
+      const el = hit && !screen ? elementFor(target, hit) : null;
+      const isField = (x) => x && x.matches && x.matches("input,textarea,select,[contenteditable=true]");
+      const refuse = () => {
+        caption.textContent = "I don't type passwords or card details. That one's yours.";
+        return "refused";
+      };
+      if (spec.type != null && secret(isField(el) ? el : document.activeElement)) return refuse();
+      if (spec.confirm) {
+        if (hit) ring(hit.rects[0]);
+        caption.textContent = spec.confirm;
+        if ((await choose(["Do it", "I'll do it"], mine)) !== 0) {
+          if (mine !== token) return "stale";
+          caption.textContent = "Over to you. Here's where it is.";
+          return "declined";
+        }
+      }
+      caption.textContent = spec.doing || "Doing it…";
+      if (hit) {
+        if (el && !screen) el.scrollIntoView({ block: "center", behavior: "smooth" });
+        await sleep(250);
+        ring((resolve(target) || hit).rects[0]);
+        await sleep(550);
+        if (mine !== token) return "stale";
+      }
+      if (screen) {
+        const r = hit ? hit.rects[0] : null;
+        const ok = await screen({ x: r ? r.left + r.width / 2 : null, y: r ? r.top + r.height / 2 : null, text: spec.type ?? null, key: spec.key || null }).catch(() => false);
+        if (!ok) {
+          caption.textContent = "The desktop app can't click yet. Allow it under Privacy & Security › Accessibility, then try again.";
+          return "failed";
+        }
+      } else {
+        if (target && !el) {
+          caption.textContent = "I can't find that on screen, so it's over to you.";
+          return "failed";
+        }
+        if (el) clickOn(el);
+        const field = spec.type != null ? (isField(el) ? el : document.activeElement) : null;
+        if (secret(field)) return refuse();
+        if (spec.type != null && !typeInto(field, String(spec.type))) {
+          caption.textContent = "I couldn't type into that, so it's over to you.";
+          return "failed";
+        }
+        if (spec.key) press(document.activeElement, spec.key);
+      }
+      await sleep(spec.settle ?? 500);
+      return mine === token ? "done" : "stale";
+    }
+
     async function go(i, fromTrack = false) {
       token++;
       showMarks();
@@ -1029,10 +1160,33 @@
         if (current < n - 1) extra.append(button("Skip", () => go(current + 1)));
       }
       clearInterval(waitTimer);
+      if (step.do && !acted.has(current)) {
+        stopVoice();
+        const mine = token;
+        const outcome = await act(step.do, mine);
+        if (outcome === "stale" || mine !== token) return;
+        acted.add(current);
+        if (outcome !== "done") {
+          // Leave the message up and let the step's narration point the way instead.
+          await sleep(outcome === "declined" ? 1200 : 2200);
+          if (mine !== token) return;
+        }
+        return go(current);
+      }
       if (step.waitFor && !resolve(step.waitFor)) {
         stopVoice();
         caption.textContent = step.waitFor.hint || "Do that, I'll wait";
         const mine = token;
+        if (step.waitFor.do) {
+          extra.append(
+            button("Do it for me", async () => {
+              const outcome = await act(step.waitFor.do, mine);
+              if (outcome === "done" || mine !== token) return;
+              await sleep(2200);
+              if (mine === token && !resolve(step.waitFor)) caption.textContent = step.waitFor.hint || "Do that, I'll wait";
+            }),
+          );
+        }
         waitTimer = setInterval(() => {
           if (mine !== token || !root.isConnected) return clearInterval(waitTimer);
           if (!resolve(step.waitFor)) return;

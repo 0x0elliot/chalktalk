@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -93,6 +94,7 @@ struct Capture {
 #[derive(Default)]
 struct Overlay {
     showing: AtomicBool,
+    acting: AtomicBool,
     capture: Mutex<Option<Capture>>,
 }
 
@@ -102,6 +104,111 @@ struct Area {
     y: f64,
     w: f64,
     h: f64,
+}
+
+#[derive(Deserialize)]
+struct Act {
+    x: Option<f64>,
+    y: Option<f64>,
+    text: Option<String>,
+    key: Option<String>,
+}
+
+fn key_for(name: &str) -> Option<Key> {
+    Some(match name {
+        "Enter" | "Return" => Key::Return,
+        "Tab" => Key::Tab,
+        "Escape" | "Esc" => Key::Escape,
+        "Space" | " " => Key::Space,
+        "Backspace" => Key::Backspace,
+        _ => {
+            let mut chars = name.chars();
+            let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+            Key::Unicode(c)
+        }
+    })
+}
+
+// Click, type or press a key for the user, at a point given in overlay points. The overlay lets
+// clicks through first, so the app under it gets them. On a Mac this needs Accessibility access;
+// the first call asks for it and fails until it is given.
+#[tauri::command(async)]
+fn act(app: AppHandle, act: Act) -> bool {
+    let Some(window) = overlay(&app) else { return false };
+    let state = app.state::<Overlay>();
+    let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return false };
+    state.acting.store(true, Ordering::SeqCst);
+    let _ = window.set_ignore_cursor_events(true);
+    std::thread::sleep(Duration::from_millis(40));
+    let mut ok = true;
+    if let (Some(x), Some(y)) = (act.x, act.y) {
+        let origin = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
+        let scale = window.scale_factor().unwrap_or(1.0);
+        // macOS posts events in points; Windows and X11 in pixels.
+        let (gx, gy) = if cfg!(target_os = "macos") {
+            (origin.x as f64 / scale + x, origin.y as f64 / scale + y)
+        } else {
+            (origin.x as f64 + x * scale, origin.y as f64 + y * scale)
+        };
+        // The panel made Chalktalk the active app, and macOS spends a click on a background
+        // window bringing it forward rather than passing it in, so bring it forward first.
+        #[cfg(target_os = "macos")]
+        activate_app_at(gx, gy);
+        ok &= enigo.move_mouse(gx.round() as i32, gy.round() as i32, Coordinate::Abs).is_ok();
+        std::thread::sleep(Duration::from_millis(60));
+        ok &= enigo.button(Button::Left, Direction::Click).is_ok();
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    if let Some(text) = act.text.as_deref() {
+        ok &= enigo.text(text).is_ok();
+    }
+    if let Some(key) = act.key.as_deref().and_then(key_for) {
+        ok &= enigo.key(key, Direction::Click).is_ok();
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    state.acting.store(false, Ordering::SeqCst);
+    ok
+}
+
+/// Activates the app that owns the topmost ordinary window at a global point (in points),
+/// skipping Chalktalk's own windows, and waits briefly for it to come forward.
+#[cfg(target_os = "macos")]
+fn activate_app_at(x: f64, y: f64) {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use core_graphics::geometry::CGRect;
+    use core_graphics::window::{copy_window_info, kCGNullWindowID, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly};
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+
+    let Some(windows) = copy_window_info(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID) else { return };
+    let me = std::process::id() as i64;
+    let number = |d: &CFDictionary<CFString, CFType>, key: &str| d.find(CFString::new(key)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64());
+    let pid = windows.iter().find_map(|w| {
+        let w = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(*w as _) };
+        let pid = number(&w, "kCGWindowOwnerPID")?;
+        if pid == me || number(&w, "kCGWindowLayer")? != 0 {
+            return None;
+        }
+        let bounds = w.find(CFString::new("kCGWindowBounds"))?.downcast::<CFDictionary>()?;
+        let r = CGRect::from_dict_representation(&bounds)?;
+        let inside = x >= r.origin.x && y >= r.origin.y && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height;
+        inside.then_some(pid)
+    });
+    let Some(app) = pid.and_then(|pid| NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)) else { return };
+    if app.isActive() {
+        return;
+    }
+    #[allow(deprecated)]
+    app.activateWithOptions(NSApplicationActivationOptions::empty());
+    for _ in 0..25 {
+        std::thread::sleep(Duration::from_millis(20));
+        if app.isActive() {
+            break;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(80));
 }
 
 fn screens_dir() -> PathBuf {
@@ -345,7 +452,8 @@ fn set_hit(window: WebviewWindow, hit: bool) {
 fn follow_cursor(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(33));
-        if !app.state::<Overlay>().showing.load(Ordering::SeqCst) {
+        let state = app.state::<Overlay>();
+        if !state.showing.load(Ordering::SeqCst) || state.acting.load(Ordering::SeqCst) {
             continue;
         }
         let Some(window) = overlay(&app) else { continue };
@@ -359,7 +467,7 @@ fn follow_cursor(app: AppHandle) {
 fn main() {
     tauri::Builder::default()
         .manage(Overlay::default())
-        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present])
+        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

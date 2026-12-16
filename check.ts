@@ -265,6 +265,15 @@ steps.forEach((step, i) => {
     if (h.on && !String(step.say || "").includes(h.on)) warn(n, `highlight cue "${h.on}" is not in this step's say`);
   });
 
+  // Doing it for them: every action needs something to do, and a click needs a target it can find.
+  for (const [where, d] of [["do", step.do], ["waitFor.do", step.waitFor && step.waitFor.do]] as const) {
+    if (!d) continue;
+    if (!d.click && d.type == null && !d.key) warn(n, `${where} does nothing: give it click, type or key`);
+    if (d.click && !d.click.selector && !d.click.text && !d.click.rect) warn(n, `${where}.click needs a selector, text or rect`);
+    if (/\b(send|delete|remove|publish|post|pay|buy|purchase|order|submit|share|invite|merge|deploy|cancel)\b/i.test(`${step.say || ""} ${step.caption || ""} ${d.doing || ""}`) && !d.confirm)
+      warn(n, `${where} looks like it changes something for good — add "confirm": "<one-line question>"`);
+  }
+
   // Timelines need room for the labels above and below.
   (step.board || []).forEach((it) => {
     if (it.type !== "timeline") return;
