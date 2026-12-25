@@ -61,8 +61,8 @@ fallback for drawing over an image. Read the ones you need before the first less
   stopped helper back.
 - "Start it when I log in" (Mac only): `bun <skill-dir>/desktop.ts login`, and `login off` undoes it.
 - After pulling changes, run `bun install` in `<skill-dir>`. If `desktop/` changed,
-  `bun <skill-dir>/desktop.ts rebuild` rebuilds and restarts the desktop app. A rebuilt app is a new app to
-  macOS, so tell the user it will ask for Accessibility and Screen Recording again.
+  `bun <skill-dir>/desktop.ts rebuild` rebuilds and restarts the desktop app. If it prints that macOS now asks
+  for Accessibility and Screen Recording, tell the user; that happens once, when an older app is replaced.
 
 Write a hotkey the way the user's keyboard labels it: ⌃⌥C (Control+Option) on a Mac, which has no
 Alt key, and Ctrl+Alt+C on Windows and Linux. Cmd+Enter sends a note on a Mac, Ctrl+Enter elsewhere.

@@ -1,6 +1,6 @@
 import { $ } from "bun";
-import { cp, mkdir, rm } from "node:fs/promises";
-import { homedir } from "node:os";
+import { chmod, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const HOME = join(homedir(), ".chalktalk");
@@ -14,6 +14,7 @@ const BINARY = join(PROJECT, "target", "release", process.platform === "win32" ?
 const ID = "dev.chalktalk.desktop";
 const APP = join(homedir(), "Applications", "Chalktalk.app");
 const PROGRAM = MAC ? join(APP, "Contents", "MacOS", "Chalktalk") : BINARY;
+const KEY_FILE = join(HOME, "signing.p12");
 const LOGIN_FILE = join(homedir(), "Library", "LaunchAgents", `${ID}.plist`);
 const BARE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -60,6 +61,35 @@ async function plist(path: string, value: object): Promise<void> {
   await $`plutil -convert xml1 ${path}`.quiet();
 }
 
+// macOS ties its permissions to whoever signed the app. Signed with a key of this Mac's own, a rebuilt app is
+// still the same app, and nobody has to allow it again.
+async function sign(app: string): Promise<void> {
+  const name = "Chalktalk on this Mac";
+  // codesign only takes keys from the keychains listed in the home it runs in. It gets a home of its own for
+  // this, so the person's keychains and their list stay as they are.
+  const home = await mkdtemp(join(tmpdir(), "chalktalk-"));
+  const keychain = join(home, "signing.keychain-db");
+  const there = { HOME: home, PATH: BARE_PATH };
+  await mkdir(join(home, "Library", "Preferences"), { recursive: true });
+  try {
+    if (!(await Bun.file(KEY_FILE).exists())) {
+      const made = join(home, "signing.p12");
+      const uses = ["-addext", "keyUsage=critical,digitalSignature", "-addext", "extendedKeyUsage=critical,codeSigning"];
+      await $`openssl req -x509 -newkey rsa:2048 -nodes -days 7300 -subj ${`/CN=${name}`} ${uses} -keyout /dev/stdout | openssl pkcs12 -export -passout pass:chalktalk -out ${made}`.env(there).quiet();
+      await chmod(made, 0o600);
+      await $`mv ${made} ${KEY_FILE}`.quiet();
+    }
+    await $`security create-keychain -p chalktalk ${keychain}`.env(there).quiet();
+    await $`security list-keychains -d user -s ${keychain}`.env(there).quiet();
+    await $`security import ${KEY_FILE} -k ${keychain} -P chalktalk -T /usr/bin/codesign`.env(there).quiet();
+    await $`security set-key-partition-list -S apple-tool:,apple: -s -k chalktalk ${keychain}`.env(there).quiet();
+    await $`codesign --force --options runtime --sign ${name} ${app}`.env(there).quiet();
+  } finally {
+    await $`security delete-keychain ${keychain}`.env(there).quiet().nothrow();
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
 async function install(): Promise<void> {
   const made = join(PROJECT, "target", "Chalktalk.app");
   const { version } = await Bun.file(join(PROJECT, "tauri.conf.json")).json();
@@ -80,16 +110,18 @@ async function install(): Promise<void> {
   });
   await cp(BINARY, join(made, "Contents", "MacOS", "Chalktalk"));
   await cp(join(PROJECT, "icons", "icon.icns"), join(made, "Contents", "Resources", "icon.icns"));
-  await $`codesign --force --options runtime --sign - ${made}`.quiet();
+  await sign(made);
   const print = async (app: string) => /CDHash=(\w+)/.exec((await $`codesign -dvvv ${app}`.quiet().nothrow()).stderr.toString())?.[1];
   if ((await print(made)) === (await print(APP))) return;
-  // To macOS a changed build is a different app. Its old switches would stay on and do nothing, so they
-  // are cleared and macOS asks again.
-  for (const service of ["Accessibility", "ScreenCapture"]) await $`tccutil reset ${service} ${ID}`.quiet().nothrow();
+  const signer = async (app: string) => /designated => (.+)/.exec((await $`codesign -d -r- ${app}`.quiet().nothrow()).stdout.toString())?.[1];
+  const known = (await signer(made)) === (await signer(APP));
+  // To macOS an app signed by someone else is a different app. Its old switches would stay on and do nothing,
+  // so they are cleared and macOS asks again.
+  if (!known) for (const service of ["Accessibility", "ScreenCapture"]) await $`tccutil reset ${service} ${ID}`.quiet().nothrow();
   await rm(APP, { recursive: true, force: true });
   await mkdir(dirname(APP), { recursive: true });
   await $`mv ${made} ${APP}`.quiet();
-  out(`Installed ${APP}. macOS now asks for Accessibility, then Screen Recording: Chalktalk needs both to click and to see.`);
+  out(`Installed ${APP}. ${known ? "It keeps the permissions it has." : "macOS now asks for Accessibility, then Screen Recording: Chalktalk needs both to click and to see."}`);
 }
 
 async function start(): Promise<void> {
