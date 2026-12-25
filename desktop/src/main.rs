@@ -435,14 +435,19 @@ fn may_look() -> bool {
 /// Asks for both permissions while they are setting things up, not in the middle of a first question.
 /// Screen Recording comes last, because macOS restarts the app once that is given.
 #[cfg(target_os = "macos")]
-fn ask_for_access() {
+fn ask_for_access(app: AppHandle) {
     let quietly = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
     if Enigo::new(&Settings::default()).is_err() {
         while Enigo::new(&quietly).is_err() {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
-    may_look();
+    // The first picture brings one more question from macOS, which takes the keyboard. So one is taken now.
+    if may_look() {
+        if let Ok(Some(monitor)) = app.primary_monitor() {
+            grab(&monitor, false);
+        }
+    }
 }
 
 // A blinking cursor is not news.
@@ -875,7 +880,10 @@ fn main() {
             let poller = app.handle().clone();
             std::thread::spawn(move || watch_for_lessons(poller));
             #[cfg(target_os = "macos")]
-            std::thread::spawn(ask_for_access);
+            {
+                let access = app.handle().clone();
+                std::thread::spawn(move || ask_for_access(access));
+            }
 
             let label = if cfg!(target_os = "macos") { "Explain something  ⌃⌥C" } else { "Explain something  Ctrl+Alt+C" };
             let explain = MenuItemBuilder::with_id("explain", label).build(app)?;

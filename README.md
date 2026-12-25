@@ -122,9 +122,10 @@ pass through to your apps everywhere except on its own boxes.
    it starts in a second. By hand: `bun ~/chalktalk/desktop.ts start` (also `stop`, `rebuild`, `status`).
    On a Mac this makes a real app, `~/Applications/Chalktalk.app`, which lives in the menu bar. It keeps
    running when you close your coding session, and quick answers work without one.
-3. On a Mac, allow it twice when macOS asks: **Accessibility**, so it can click and type for you, then
+3. On a Mac, allow it when macOS asks: **Accessibility**, so it can click and type for you, then
    **Screen Recording**, so it can see what you circled. After the second one macOS offers to quit and
-   reopen Chalktalk: let it. Both are in System Settings, Privacy & Security. Elsewhere, allow screen
+   reopen Chalktalk: let it. It then asks whether Chalktalk may "bypass the system private window picker":
+   allow that too. The first two are in System Settings, Privacy & Security. Elsewhere, allow screen
    recording if your system asks.
 4. To have it start when you log in (Mac only so far), run `bun ~/chalktalk/desktop.ts login`. `login off`
    undoes that.
@@ -132,7 +133,7 @@ pass through to your apps everywhere except on its own boxes.
    type or dictate, and press Cmd+Enter (Ctrl+Enter on Windows and Linux). The same hotkey or Esc closes it.
    Just want to ask something, no drawing? **⌃⌥A** (Ctrl+Alt+A) opens the question box straight away.
 
-A rebuilt app is a new app to macOS, so after `rebuild` it asks for both permissions again.
+A rebuilt app is a new app to macOS, so after `rebuild` it asks for all of this again.
 
 On Linux with Wayland, the system blocks global hotkeys and overlays, so the app runs itself through
 XWayland.
