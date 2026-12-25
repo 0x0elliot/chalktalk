@@ -1,0 +1,334 @@
+// Quick answers: a ring on the thing, one short spoken line, and the next click when they asked for
+// one. The desktop app is the eyes and hands, the helper's fast model picks each move, and anything it
+// can't settle goes to the coding session. A session's own short answers are shown the same way.
+(() => {
+  if (window.__chalktalkQuick) window.__chalktalkQuick.clear();
+
+  const BASE = "http://127.0.0.1:47321";
+  const K = `k=${encodeURIComponent(window.__chalktalkKey || "")}`;
+  const NS = "http://www.w3.org/2000/svg";
+  const SCREEN = window.__chalktalkScreen || null;
+  const RED = "#E24B4A";
+  const HOLD_MS = 3000;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // The model is told to ask before anything that can't be taken back. This is the second lock, and it
+  // reads the words really on the button, not only what the model calls it.
+  const LASTING = /^(send|post|publish|submit|delete|remove|erase|discard|share|invite|book|subscribe|unsubscribe|merge|deploy|transfer|approve|sign out|log out|cancel (my |the |your )?(subscription|plan|order|booking|membership|account))\b/i;
+  const PAYING = /^(pay|buy|purchase|place (your |the )?order|order now|donate)\b/i;
+  const SAVING = /^save( changes| settings| draft)?$/i;
+  // Enter in one of these sends what was typed.
+  const MESSAGE = /message|reply|comment|post|chat|tweet/i;
+
+  // Built-in voice and hand font: fetched now, while the person is still typing.
+  const engine = window.Chalktalk
+    ? Promise.resolve()
+    : fetch(`${BASE}/engine.js`)
+        .then((r) => r.text())
+        .then((code) => (0, eval)(code));
+  if (!document.querySelector("link[data-sketch-font]")) {
+    const font = document.createElement("link");
+    font.rel = "stylesheet";
+    font.href = "https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap";
+    font.dataset.sketchFont = "1";
+    document.head.append(font);
+  }
+  if (window.speechSynthesis) window.speechSynthesis.getVoices();
+
+  const root = document.createElement("div");
+  root.dataset.sketchUi = "1";
+  root.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none";
+  const css = document.createElement("style");
+  css.textContent = "@keyframes chalktalkTurn{to{transform:rotate(360deg)}}@keyframes chalktalkInk{to{stroke-dashoffset:0}}";
+  const marks = document.createElementNS(NS, "svg");
+  marks.setAttribute("width", "100%");
+  marks.setAttribute("height", "100%");
+  marks.style.cssText = "position:absolute;inset:0;overflow:visible;filter:drop-shadow(0 0 2px rgba(255,255,255,.9))";
+  const bubble = document.createElement("div");
+  bubble.style.cssText =
+    "position:absolute;display:none;box-sizing:border-box;max-width:min(360px,calc(100vw - 24px));padding:10px 14px 11px;border-radius:14px;background:#2c2c2a;color:#fff;font:20px/1.25 'Patrick Hand',system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);pointer-events:auto;transition:opacity .5s ease";
+  root.append(css, marks, bubble);
+
+  // Each new question, ✕ and hand-over takes a new turn, which ends whatever was running.
+  let turn = 0;
+  let speaking = null;
+
+  function clear() {
+    turn++;
+    marks.innerHTML = "";
+    bubble.style.display = "none";
+    root.remove();
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+  }
+
+  function close() {
+    clear();
+    if (SCREEN) SCREEN.done();
+  }
+
+  async function speak(text) {
+    const voice = window.speechSynthesis;
+    if (!voice || !text) return;
+    await engine.catch(() => {});
+    await new Promise((over) => {
+      // Kept in a variable because Safari forgets to say it has finished once this is out of reach.
+      speaking = new SpeechSynthesisUtterance(text);
+      const chosen = window.Chalktalk && window.Chalktalk.pickVoice();
+      if (chosen) speaking.voice = chosen;
+      speaking.onend = speaking.onerror = over;
+      voice.speak(speaking);
+    });
+  }
+
+  // A hand-drawn ring: around the words when that's what the point is on, around the point when not.
+  function ring(at) {
+    const box = at.label || { left: at.x - 12, top: at.y - 12, right: at.x + 12, bottom: at.y + 12 };
+    const cx = (box.left + box.right) / 2;
+    const cy = (box.top + box.bottom) / 2;
+    const rx = (box.right - box.left) / 2 + 12;
+    const ry = (box.bottom - box.top) / 2 + 10;
+    const points = [];
+    for (let i = 0; i <= 24; i++) {
+      const a = -0.4 + (i / 24) * Math.PI * 2.12;
+      const j = 1 + (((i * 7919) % 7) - 3) / 120;
+      points.push(`${(cx + Math.cos(a) * rx * j).toFixed(1)} ${(cy + Math.sin(a) * ry * j).toFixed(1)}`);
+    }
+    const line = document.createElementNS(NS, "path");
+    line.setAttribute("d", `M${points.join(" L")}`);
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", RED);
+    line.setAttribute("stroke-width", "3.5");
+    line.setAttribute("stroke-linecap", "round");
+    marks.replaceChildren(line);
+    const length = line.getTotalLength();
+    line.style.cssText = `stroke-dasharray:${length};stroke-dashoffset:${length};animation:chalktalkInk .28s ease-out forwards`;
+    return { left: cx - rx, top: cy - ry, right: cx + rx, bottom: cy + ry };
+  }
+
+  function button(label, strong, onClick) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.style.cssText = `font:14px system-ui,sans-serif;padding:5px 13px;border-radius:999px;border:1px solid ${strong ? RED : "#fff5"};background:${strong ? RED : "transparent"};color:#fff;cursor:pointer;white-space:nowrap`;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onClick();
+    });
+    return b;
+  }
+
+  // Just below and right of the ring, on the other side where there's no room, and under the menu bar
+  // when there's nothing to point at.
+  function put(spot) {
+    const safe = { top: 0, bottom: 0, ...(window.__chalktalkSafe || {}) };
+    const { width, height } = bubble.getBoundingClientRect();
+    let left = (innerWidth - width) / 2;
+    let top = safe.top + 14;
+    if (spot) {
+      left = spot.right - 10 + width < innerWidth - 12 ? spot.right - 10 : spot.left + 10 - width;
+      top = spot.bottom + 8 + height < innerHeight - safe.bottom - 12 ? spot.bottom + 8 : spot.top - 8 - height;
+    }
+    bubble.style.left = `${Math.min(Math.max(12, left), innerWidth - width - 12)}px`;
+    bubble.style.top = `${Math.max(safe.top + 8, top)}px`;
+  }
+
+  function show(text, spot, { busy = false, buttons = [] } = {}) {
+    if (!root.isConnected) document.documentElement.append(root);
+    const line = document.createElement("div");
+    line.style.cssText = "display:flex;align-items:flex-start;gap:9px";
+    if (busy) {
+      const wheel = document.createElement("span");
+      wheel.style.cssText = "flex:none;width:12px;height:12px;margin-top:6px;box-sizing:border-box;border-radius:50%;border:2px solid #fff3;border-top-color:#fff;animation:chalktalkTurn .8s linear infinite";
+      line.append(wheel);
+    }
+    const words = document.createElement("span");
+    words.style.cssText = "flex:1;min-width:0;overflow-wrap:anywhere;text-wrap:pretty";
+    words.textContent = text;
+    const shut = document.createElement("button");
+    shut.type = "button";
+    shut.textContent = "✕";
+    shut.title = busy ? "Stop" : "Close";
+    shut.style.cssText = "flex:none;margin:1px -5px 0 0;padding:4px;border:0;background:transparent;color:#fff;opacity:.55;font:12px/1 system-ui,sans-serif;cursor:pointer";
+    shut.addEventListener("click", (e) => {
+      e.stopPropagation();
+      close();
+    });
+    line.append(words, shut);
+    bubble.replaceChildren(line);
+    if (buttons.length) {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;flex-wrap:wrap;gap:7px;margin-top:9px";
+      row.append(...buttons);
+      bubble.append(row);
+    }
+    bubble.style.opacity = "1";
+    bubble.style.display = "block";
+    put(spot);
+  }
+
+  // The last thing said stays up while it's spoken and a little after, or for as long as the pointer
+  // is on it. The hotkey asks again meanwhile.
+  async function finish(mine, text, spot, buttons = []) {
+    show(text, spot, { buttons });
+    if (SCREEN) SCREEN.rest(true);
+    // Safari sometimes never says a voice has finished, so the words get a time of their own too.
+    await Promise.all([Promise.race([speak(text), sleep(4000 + text.length * 110)]), sleep(text.length * 45)]);
+    await sleep(HOLD_MS);
+    while (mine === turn && bubble.matches(":hover")) await sleep(300);
+    if (mine !== turn) return;
+    bubble.style.opacity = "0";
+    marks.replaceChildren();
+    await sleep(500);
+    if (mine === turn) close();
+  }
+
+  async function think(body) {
+    const reply = await fetch(`${BASE}/quick?${K}`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) }).catch(() => null);
+    if (!reply) throw new Error("Chalktalk's helper isn't running.");
+    const move = await reply.json();
+    if (!reply.ok) throw new Error(move.error);
+    return move;
+  }
+
+  // q: { ask, circled, agent() -> the listening session's model or "", handOver(what was already said and done) }
+  async function answer(q) {
+    clear();
+    const mine = turn;
+    const going = () => mine === turn;
+    const told = [];
+    const over = () => {
+      clear();
+      q.handOver(told);
+    };
+    const ask = () => (q.agent() ? [button(`Ask ${q.agent()}`, false, over)] : []);
+    const more = () => (q.agent() ? [button(`More from ${q.agent()}`, false, over)] : []);
+    show(q.ask, null, { busy: true });
+    SCREEN.rest(false);
+
+    let spot = null;
+    let did = "";
+    let acted = false;
+    let last = "";
+    let lost = 0;
+    let field = "";
+    let first = true;
+    try {
+      await SCREEN.giveBack();
+      for (;;) {
+        const seen = await SCREEN.look(acted);
+        if (!going()) return;
+        const circled = q.circled && {
+          x: Math.round((q.circled.x + seen.x) * seen.scale),
+          y: Math.round((q.circled.y + seen.y) * seen.scale),
+          w: Math.round(q.circled.w * seen.scale),
+          h: Math.round(q.circled.h * seen.scale),
+        };
+        const still = acted && !seen.changed;
+        const move = await think(
+          did ? { image: seen.image, did: still ? `${did} Nothing you can see changed.` : did } : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window },
+        );
+        if (!going()) return;
+        const name = move.name || "";
+        const say = move.say || name;
+
+        if (move.move === "pass") {
+          clear();
+          speak(q.agent() ? "Let me look into it." : "That one needs your coding session, and none is listening.");
+          return q.handOver(told);
+        }
+        if (move.move === "wait") {
+          await sleep(500);
+          [did, acted] = ["Waited a moment.", false];
+          continue;
+        }
+        if (move.move === "say") return finish(mine, say, spot, more());
+        if (move.move === "done") return finish(mine, say || "Done.", spot);
+
+        const typing = move.move === "type" || move.move === "replace";
+        const pressing = move.move === "click" || move.move === "doubleclick";
+        const at = move.x == null ? null : await SCREEN.aim(move.x, move.y, name, typing);
+        if (!going()) return;
+        if (move.x != null && !at) {
+          if (lost++) return finish(mine, `I can't find "${name}" on the screen.`, null, ask());
+          [did, acted] = [`There is no "${name}" at ${move.x},${move.y}.`, false];
+          continue;
+        }
+
+        if (move.move === "show" || move.move === "start") {
+          spot = ring(at);
+          told.push(`Pointed at "${name}" and said: ${say}`);
+          if (move.move === "show") return finish(mine, say, spot, more());
+          show(say, spot, { busy: Boolean(q.agent()) });
+          speak(say);
+          return q.handOver(told);
+        }
+
+        const really = [at ? at.says : "", name];
+        if (pressing && really.some((words) => PAYING.test(words))) {
+          return finish(mine, "That one spends money, so it's yours to press.", ring(at));
+        }
+        const same = JSON.stringify([move.move, name, move.text, move.key, at && Math.round(at.x / 6), at && Math.round(at.y / 6)]);
+        if (still && same === last) {
+          const stuck = move.move === "scroll" ? "That's as far as it scrolls, and I didn't find it." : `I tried ${name ? `"${name}"` : "that"} and nothing changed, so I stopped.`;
+          return finish(mine, stuck, spot, ask());
+        }
+        last = same;
+
+        if (at) spot = ring(at);
+        const sends = move.move === "key" && move.key === "Enter" && MESSAGE.test(field);
+        const lasting = pressing && really.some((words) => LASTING.test(words));
+        if ((move.confirm || lasting || sends) && !SAVING.test(name)) {
+          const question = move.say.includes("?") ? move.say : `${move.say} ${sends ? "Send it?" : name ? `Press "${name}"?` : "Go ahead?"}`.trim();
+          speak(question);
+          const yes = await new Promise((choose) => {
+            show(question, spot, { buttons: [button("Do it", true, () => choose(true)), button("I'll do it", false, () => choose(false))] });
+          });
+          if (!going()) return;
+          if (!yes) return close();
+          await SCREEN.giveBack();
+          show(`${name || "On it"}…`, spot, { busy: true });
+        } else {
+          show(first && move.say ? move.say : typing ? `Typing in "${name}"` : move.move === "scroll" ? `Scrolling ${move.up ? "up" : "down"}` : name || `Pressing ${move.key}`, spot, { busy: true });
+          if (first) speak(move.say);
+        }
+        first = false;
+
+        const point = at ? { x: at.x, y: at.y } : {};
+        const doing = {
+          click: [{}, `Clicked "${name}" at ${move.x},${move.y}.`],
+          doubleclick: [{ clicks: 2 }, `Double-clicked "${name}" at ${move.x},${move.y}.`],
+          type: [{ text: move.text }, `Typed that into "${name}".`],
+          replace: [{ text: move.text, clicks: 3 }, `Typed that into "${name}", in place of what it held.`],
+          key: [{ key: move.key }, `Pressed ${move.key}.`],
+          scroll: [{ scroll: move.up ? -15 : 15 }, `Scrolled ${move.up ? "up" : "down"}.`],
+        }[move.move];
+        const ok = await SCREEN.act({ ...point, ...doing[0] }).catch((e) => e);
+        if (!going()) return;
+        if (ok === "password") return finish(mine, "Passwords are yours to type. Here's the box.", spot);
+        if (ok !== true) {
+          return finish(mine, "I can't click yet. Allow Chalktalk under System Settings, Privacy & Security, Accessibility, then ask again.", null);
+        }
+        if (typing) field = name;
+        [did, acted] = [doing[1], true];
+        told.push(doing[1]);
+      }
+    } catch (e) {
+      if (!going()) return;
+      const why = String((e && e.message) || e);
+      const line =
+        why === "permission"
+          ? "I can't see your screen yet. Allow Chalktalk under System Settings, Privacy & Security, Screen Recording, then ask again."
+          : `That didn't work: ${why}`;
+      marks.replaceChildren();
+      finish(mine, line, null, ask());
+    }
+  }
+
+  // A session's short answer: { say, box? }, with box in this window's coordinates.
+  function play({ say, box }) {
+    clear();
+    return finish(turn, say, box ? ring({ label: box }) : null);
+  }
+
+  window.__chalktalkQuick = { answer, play, clear };
+})();

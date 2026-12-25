@@ -3,14 +3,14 @@
 //! checked against where that name really is. The words under a click also say what it is about to
 //! press, whatever the model calls it.
 
-use xcap::image::RgbaImage;
+use image::RgbaImage;
 
 #[derive(Clone, Copy)]
-struct Place {
-    left: f64,
-    top: f64,
-    right: f64,
-    bottom: f64,
+pub struct Place {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
 }
 
 impl Place {
@@ -148,25 +148,27 @@ fn blank(picture: &RgbaImage, x: f64, y: f64) -> bool {
     high.saturating_sub(low) < 12
 }
 
-/// Where the control called `name` is, given where the model put it. The model's place stands unless
-/// nothing there makes sense and the name is written somewhere else. None when it is nowhere.
-pub fn settle(lines: &[Line], picture: &RgbaImage, x: f64, y: f64, name: &str, field: bool) -> Option<(f64, f64)> {
+/// Where the control called `name` is, given where the model put it, and its label when that is what
+/// sits there. The model's place stands unless nothing there makes sense and the name is written
+/// somewhere else. None when it is nowhere.
+pub fn settle(lines: &[Line], picture: &RgbaImage, x: f64, y: f64, name: &str, field: bool) -> Option<(f64, f64, Option<Place>)> {
     let (w, h) = (picture.width() as f64, picture.height() as f64);
     let edge = x <= 2.0 || y <= 2.0 || x >= w - 2.0 || y >= h - 2.0;
     let nearest = labels(lines, name).into_iter().min_by(|a, b| a.away(x, y).total_cmp(&b.away(x, y)));
-    let Some(label) = nearest else { return (!edge).then_some((x, y)) };
+    let Some(label) = nearest else { return (!edge).then_some((x, y, None)) };
     if label.away(x, y) <= 14.0 {
-        return Some((x, y));
+        return Some((x, y, Some(label)));
     }
     if !edge && !blank(picture, x, y) {
         // A switch sits at the far end of its label's row, and an icon has no words on it.
         let same_row = (label.centre().1 - y).abs() <= 16.0;
         let wordless = !lines.iter().flatten().any(|word| word.at.away(x, y) <= 3.0);
         if same_row || field || wordless {
-            return Some((x, y));
+            return Some((x, y, None));
         }
     }
-    Some(label.centre())
+    let (x, y) = label.centre();
+    Some((x, y, Some(label)))
 }
 
 /// What the control at this place says on it, read outward from the point until there is a gap.

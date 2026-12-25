@@ -3,7 +3,6 @@
 import { homedir } from "node:os";
 
 const MODEL = "claude-haiku-5-5";
-export const QUICK_NAME = "Claude Haiku 5.5";
 
 // The name comes before the place, and the places are real numbers, on purpose. Asked for
 // `CLICK x,y "name"` it hit the target 20 times out of 32; asked like this, about 19 times out of 20.
@@ -29,16 +28,16 @@ PASS - your other half does all of it. This one has no line 2.
 
 The words in quotes are the control's own label as it appears on screen, a few words at most. The two numbers are the centre of the control itself, not of its row, in pixels of the picture, across then down.
 
-Questions ("where", "which", "what is this", "how do I", "why is this greyed out") get SHOW or SAY, never a click. If it isn't about the screen, answer from what you know.
+Questions ("where", "which", "what is this", "how do I", "why is this greyed out") never get a click. SHOW the part of the screen the answer is about, so they see where it is. SAY only when nothing on screen is about it, such as what a word means or a sum: answer those from what you know.
 
 Requests ("open", "take me to", "turn on", "upvote", "download", "reply") you do, one move at a time. Their asking is all the permission you need.
 - After each move you get a new picture. Check it before the next move.
 - A list or page that reaches the bottom edge usually goes on. If what they want could be further along it, SCROLL first.
 - When the page has a Save button, a change isn't finished until you have clicked it.
 - If a click changed nothing you can see, don't click it again: write DONE, and say what you clicked and that nothing showed yet.
-- Type what belongs in the field, not their whole request. "Tell Heron I'm late" is TYPE "Message Heron" 640,1010 I'm late.
+- The words you type are the ones that belong in the field, never the whole request. Asked "Tell Heron I'm late", you type I'm late. Asked "Let Heron know dinner is at six", you type Dinner is at six. Asked "Reply sure, five works", you type Sure, five works. Asked "Search for blue kettles", you type blue kettles.
 - Put CONFIRM in front of the one move that can't be taken back or that reaches another person: send, post, publish, submit, delete, remove, share, invite, order, book, cancel, merge, deploy. For example CONFIRM CLICK "Send heron" 1410,863 or CONFIRM KEY Enter. Line 2 is then the short question to ask them. Do everything else first and check it in the picture, so this is the last move. Nothing else needs CONFIRM, and neither does saving.
-- Passwords, one-time codes, card details and paying are theirs to do. "Set my password to abc" gets SHOW on the password box and "Passwords are yours to type. Here's the box." With no place for it on screen, use SAY.
+- Passwords, one-time codes, card details and paying are theirs to do. "Set my password to abc" gets SHOW on the password box and "Passwords are yours to type. Here's the box." With no such box on screen, use SAY.
 
 PASS or START when the picture and common knowledge can't settle it: their code, files, logs, history or other accounts, why a system behaves as it does, or anything that has to be fixed, written or researched. If you would have to say you can't see it or don't know, that is a PASS. Never guess. PASS too when they want a lesson, a drawing, a walkthrough or to be taught.
 
@@ -69,32 +68,26 @@ export type Look = {
   window?: string;
 };
 
-// The model is told to ask before anything that can't be taken back. This is the second lock: a
-// button that starts with one of these words waits for a tap even when the model forgot to ask.
-const LASTING = /^(send|post|publish|submit|delete|remove|erase|discard|share|invite|book|subscribe|unsubscribe|merge|deploy|transfer|approve|sign out|log out|cancel (my |the |your )?(subscription|plan|order|booking|membership|account))\b/i;
-const PAYING = /^(pay|buy|purchase|place (your |the )?order|order now|donate)\b/i;
-
 export function readMove(reply: string): Move {
   const lines = reply.trim().split("\n").map((l) => l.trim()).filter(Boolean);
   const verb = /^(CONFIRM\s+)?(SHOW|SAY|CLICK|DOUBLECLICK|TYPE|REPLACE|KEY|SCROLL|WAIT|DONE|START|PASS)\b\s*(.*)$/;
-  // The last move wins: it sometimes corrects itself halfway through a reply.
+  // The last move wins: it sometimes corrects itself halfway through a reply. Words with no move are
+  // an answer.
   const at = lines.findLastIndex((l) => verb.test(l));
-  if (at < 0) throw new Error(`unreadable reply: ${reply.slice(0, 200)}`);
+  if (at < 0) return { move: "say", say: lines.join(" ") };
   const [, confirm, word, tail] = verb.exec(lines[at])!;
-  const move: Move = { move: word.toLowerCase() as Move["move"], say: lines.slice(at + 1).join(" ") };
+  const move: Move = { move: word.toLowerCase() as Move["move"], confirm: Boolean(confirm), say: lines.slice(at + 1).join(" ") };
   const place = /^(?:"([^"]*)"\s*)?(\d+)\s*,\s*(\d+)\s*(.*)$/.exec(tail);
   if (place) Object.assign(move, { name: place[1], x: Number(place[2]), y: Number(place[3]) });
   else if (["show", "click", "doubleclick", "type", "replace", "scroll", "start"].includes(move.move)) throw new Error(`a ${word} with no place: ${reply.slice(0, 200)}`);
   const after = (place ? place[4] : tail).trim();
-  if (move.move === "type" || move.move === "replace") move.text = after.replace(/^"(.*)"$/, "$1");
+  const typing = move.move === "type" || move.move === "replace";
+  if (typing) move.text = after.replace(/^"(.*)"$/, "$1");
   else if (move.move === "key") move.key = after;
   else if (move.move === "scroll") move.up = /^up\b/i.test(after);
   if (move.move === "pass") move.say = "";
-  if (move.move === "click" && PAYING.test(move.name ?? "")) return { ...move, move: "show", say: "That one spends money, so it's yours to press." };
-  // Typing sends nothing by itself; the click or key that does comes next and asks then. Saving is
-  // what they asked for, and the model likes to ask about it anyway.
-  const plain = /^save( changes| settings| draft)?$/i.test(move.name ?? "");
-  if (["click", "doubleclick", "key"].includes(move.move) && !plain && (confirm || LASTING.test(move.name ?? ""))) move.confirm = true;
+  // Typing sends nothing by itself; the click or key that does comes next and asks then.
+  if (typing) move.confirm = false;
   return move;
 }
 
@@ -186,6 +179,12 @@ class Eye {
 // How far back "and the other one" can reach.
 const RECENT_MS = 10 * 60_000;
 
+// "Tell Maya I'm late" is them talking to Chalktalk. About one time in thirty the model types all of
+// it into the message box, so it is asked again.
+const TALKING = /^(please |can you |could you )?(tell|ask|reply|respond|answer|say|write|message|text|let|type|search|rename|call|name|put|send|post)\b/i;
+const CARD = /\bcard\b(?=(?:\D*\d){12})/i;
+const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
 export class Quick {
   private command = Bun.which("claude");
   private eye: Eye | null = null;
@@ -193,6 +192,11 @@ export class Quick {
 
   get on(): boolean {
     return Boolean(this.command);
+  }
+
+  // The desktop app is running, so open the model once. One that has closed since waits for the hotkey.
+  warm(): void {
+    if (!this.eye) this.ready();
   }
 
   // The first request on a new process is about two seconds slower than the ones after it, so it is
@@ -217,14 +221,19 @@ export class Quick {
       if (circled) words.push(`They circled the area from ${circled.x},${circled.y} to ${circled.x + circled.w},${circled.y + circled.h}.`);
       words.push(`They say: ${ask}`);
       this.past.push({ at: Date.now(), ask, say: "" });
-    } else words.push(`${did} Here is the screen now.`);
-    const move = readMove(
+    } else words.push(`${did} Here is the screen now. They asked: ${this.past.at(-1)?.ask}`, "Your next move? DONE only when every part of that is finished. Line 2 only with DONE or CONFIRM.");
+    let move = readMove(
       await eye.ask([
         { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
         { type: "text", text: words.join("\n") },
       ]),
     );
     const last = this.past.at(-1);
+    if (last && move.text && TALKING.test(last.ask) && bare(move.text) === bare(last.ask)) {
+      move = readMove(await eye.ask([{ type: "text", text: "That types their whole request to you. The same move again, with only the words that belong in the field." }]));
+    }
+    // A card number does the other half no good either, so it stays here.
+    if (last && move.move === "pass" && CARD.test(last.ask)) move = { move: "say", say: "Card details are yours to type." };
     if (last && move.say) last.say = move.say;
     return move;
   }

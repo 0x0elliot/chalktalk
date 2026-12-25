@@ -15,6 +15,10 @@
         capture: (area) => invoke("capture", { area: area || null }).catch(() => null),
         done: () => invoke("done"),
         act: (a) => invoke("act", { act: a }),
+        look: (after) => invoke("look", { after }),
+        aim: (x, y, name, field) => invoke("aim", { x, y, name, field }),
+        giveBack: () => invoke("give_back"),
+        rest: (resting) => invoke("rest", { resting }),
       };
 
       let hit = null;

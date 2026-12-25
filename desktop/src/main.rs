@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
@@ -290,7 +290,14 @@ fn activate(pid: i32) {
     std::thread::sleep(Duration::from_millis(80));
 }
 
-/// Hands the keyboard back to the app the user was in, once their question is asked.
+#[cfg(target_os = "macos")]
+fn front_app() -> Option<u32> {
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    Some(app.processIdentifier() as u32).filter(|pid| *pid != std::process::id())
+}
+
+/// Hands the keyboard back to the app the user was in: once their question is asked, and again after
+/// they press one of our buttons.
 #[tauri::command(async)]
 fn give_back(state: tauri::State<Overlay>) {
     let _pid = state.front.load(Ordering::SeqCst);
@@ -377,6 +384,25 @@ fn grab(monitor: &Monitor, sharp: bool) -> Option<RgbaImage> {
     Some(imageops::thumbnail(&image, (image.width() as f64 / scale) as u32, (image.height() as f64 / scale) as u32))
 }
 
+fn jpeg(picture: RgbaImage) -> Option<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    let rgb = image::DynamicImage::ImageRgba8(picture).to_rgb8();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&rgb).ok()?;
+    Some(jpeg)
+}
+
+/// Without Screen Recording access macOS hands over the wallpaper and nothing else.
+#[cfg(target_os = "macos")]
+fn may_look() -> bool {
+    let access = core_graphics::access::ScreenCaptureAccess;
+    access.preflight() || access.request()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn may_look() -> bool {
+    true
+}
+
 // The menu bar's clock and a blinking cursor are not news.
 fn same_picture(a: &RgbaImage, b: &RgbaImage) -> bool {
     if a.dimensions() != b.dimensions() {
@@ -390,12 +416,23 @@ fn same_picture(a: &RgbaImage, b: &RgbaImage) -> bool {
 /// What the quick model sees: the screen now, one pixel per point where that fits what the model
 /// reads without shrinking it. `after` waits for the last click to show and the screen to go still.
 #[tauri::command(async)]
-fn look(app: AppHandle, after: bool) -> Option<Value> {
+fn look(app: AppHandle, after: bool) -> Result<Value, String> {
+    if !may_look() {
+        return Err("permission".into());
+    }
+    see(&app, after).ok_or_else(|| "picture".into())
+}
+
+fn see(app: &AppHandle, after: bool) -> Option<Value> {
     use base64::Engine;
 
-    let window = overlay(&app)?;
+    let window = overlay(app)?;
     let monitor = window.current_monitor().ok().flatten()?;
     let state = app.state::<Overlay>();
+    #[cfg(target_os = "macos")]
+    if let Some(pid) = front_app() {
+        state.front.store(pid, Ordering::SeqCst);
+    }
     let before = state.looked.lock().unwrap().take().map(|l| l.picture);
     let mut picture = grab(&monitor, false)?;
     let mut changed = true;
@@ -408,7 +445,7 @@ fn look(app: AppHandle, after: bool) -> Option<Value> {
             changed = !same_picture(&before, &next);
             picture = next;
             let waited = start.elapsed();
-            if (still && (changed || waited > Duration::from_millis(900))) || waited > Duration::from_millis(2500) {
+            if (still && (changed || waited > Duration::from_millis(900))) || waited > Duration::from_millis(1500) {
                 break;
             }
         }
@@ -421,21 +458,23 @@ fn look(app: AppHandle, after: bool) -> Option<Value> {
         fit *= 0.98;
     }
     let small = (fit < 1.0).then(|| imageops::thumbnail(&picture, (w as f64 * fit) as u32, (h as f64 * fit) as u32));
-    let rgb = image::DynamicImage::ImageRgba8(small.unwrap_or_else(|| picture.clone())).to_rgb8();
-    let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&rgb).ok()?;
-    let scale = monitor.scale_factor();
+    let shot = jpeg(small.unwrap_or_else(|| picture.clone()))?;
+    let image = base64::engine::general_purpose::STANDARD.encode(&shot);
     let origin = window.outer_position().ok()?;
-    let text = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+    let per_point = monitor.scale_factor();
+    let scale = w as f64 / (monitor.size().width as f64 / per_point);
+    let offset = ((origin.x - monitor.position().x) as f64 / per_point, (origin.y - monitor.position().y) as f64 / per_point);
     *state.looked.lock().unwrap() = Some(Looked {
-        reading: Some(std::thread::spawn(move || words::read(&jpeg, w as f64, h as f64))),
+        reading: Some(std::thread::spawn(move || words::read(&shot, w as f64, h as f64))),
         lines: Vec::new(),
         picture,
         fit,
-        scale: w as f64 / (monitor.size().width as f64 / scale),
-        offset: ((origin.x - monitor.position().x) as f64 / scale, (origin.y - monitor.position().y) as f64 / scale),
+        scale,
+        offset,
     });
-    Some(json!({ "image": text, "changed": changed }))
+    let (front, title) = state.capture.lock().unwrap().as_ref().map(|c| (c.app.clone(), c.window.clone())).unwrap_or_default();
+    // A point on the overlay is at (point + offset) * scale on the picture.
+    Some(json!({ "image": image, "changed": changed, "app": front, "window": title, "scale": scale * fit, "x": offset.0, "y": offset.1 }))
 }
 
 /// Turns the model's place on the picture into a place on the overlay, checked against the words that
@@ -447,11 +486,14 @@ fn aim(state: tauri::State<Overlay>, x: f64, y: f64, name: String, field: bool) 
     if let Some(reading) = looked.reading.take() {
         looked.lines = reading.join().unwrap_or_default();
     }
-    let (x, y) = words::settle(&looked.lines, &looked.picture, x / looked.fit, y / looked.fit, &name, field)?;
+    let (x, y, label) = words::settle(&looked.lines, &looked.picture, x / looked.fit, y / looked.fit, &name, field)?;
+    let across = |x: f64| x / looked.scale - looked.offset.0;
+    let down = |y: f64| y / looked.scale - looked.offset.1;
     Some(json!({
-        "x": x / looked.scale - looked.offset.0,
-        "y": y / looked.scale - looked.offset.1,
+        "x": across(x),
+        "y": down(y),
         "says": words::under(&looked.lines, x, y),
+        "label": label.map(|l| json!({ "left": across(l.left), "top": down(l.top), "right": across(l.right), "bottom": down(l.bottom) })),
     }))
 }
 
@@ -481,6 +523,12 @@ fn show(app: &AppHandle, mode: &str) {
     state.front.store(pid, Ordering::SeqCst);
     state.resting.store(false, Ordering::SeqCst);
     let image = grab(&monitor, true);
+    // The Mac takes a second to load its text reader, so that happens while the first question is typed.
+    static READER: Once = Once::new();
+    let nearby = monitor.clone();
+    READER.call_once(|| {
+        std::thread::spawn(move || grab(&nearby, false).and_then(jpeg).map(|shot| words::read(&shot, 1.0, 1.0).len()));
+    });
     let scale = monitor.scale_factor();
     *state.capture.lock().unwrap() = Some(Capture {
         image,
@@ -694,6 +742,8 @@ fn main() {
                 .skip_taskbar(true)
                 .resizable(false)
                 .visible_on_all_workspaces(true)
+                // The app under us has the keyboard, and our buttons should still work on the first click.
+                .accept_first_mouse(true)
                 .visible(false)
                 .build()?;
 
