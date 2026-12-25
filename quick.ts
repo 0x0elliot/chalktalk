@@ -1,5 +1,5 @@
 // The fast first answer. One Claude Haiku process stays open and looks at the screen: it answers,
-// points, does the next click, or hands the question to the coding agent, in about a second.
+// points, does the next click, or hands the question to the coding agent, in a second or two.
 import { homedir } from "node:os";
 
 const MODEL = "claude-haiku-5-5";

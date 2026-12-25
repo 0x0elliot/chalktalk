@@ -885,4 +885,4 @@ else if (command === "icons") {
   const files = await readdir(`${HOME}/library`).catch(() => [] as string[]);
   out(files.filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).join("  ") || "the sketch library is empty");
 }
-else fail("usage: bun listen.ts start | answer "<text>" | ship <dir> | send <dir> | replay <slug> | saved | serve | wait | lesson <dir> | plan … | step <n> | progress … | idle | leave | block <origin> | unblock <origin> | status   (add --name <session> and --as \"<model name>\" to name this session)");
+else fail("usage: bun listen.ts start | answer \"<text>\" | ship <dir> | send <dir> | replay <slug> | saved | serve | wait | lesson <dir> | plan … | step <n> | progress … | idle | leave | block <origin> | unblock <origin> | status   (add --name <session> and --as \"<model name>\" to name this session)");

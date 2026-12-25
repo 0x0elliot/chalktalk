@@ -144,7 +144,7 @@ Speed matters: the user is waiting at the screen. No fixed waits, no polling.
    listening.
    **The fast half.** From the desktop app, a small fast model (Claude Haiku, through the user's own
    `claude` command) looks at the screen first. It answers what the screen and common knowledge can
-   settle, and does simple clicks, in about a second, without waking you. You get what it can't settle:
+   settle, and does simple clicks, in a second or two, without waking you. You get what it can't settle:
    code, logs, accounts, reasons, real work and lessons. Then the note carries `already`, a list of what
    it said and did a moment ago. The user has seen all of that, so carry on from there and don't repeat it.
 3. Tell the user: "Listening. Click Chalktalk, circle it, press Enter, talk, then Cmd+Enter." If they

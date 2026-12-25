@@ -1,7 +1,7 @@
 # Chalktalk
 
 **Circle anything on your screen. Ask out loud. Your coding agent answers right there.** Quick questions
-get a quick answer: it points at the button, or presses it for you, about a second after you ask. Bigger
+get a quick answer: it points at the button, or presses it for you, a second or two after you ask. Bigger
 ones get the real work, or a lesson: it underlines the real buttons and fields, sketches what happens
 behind them on a whiteboard (in 3D when the shape matters), and explains it out loud, one plain step at a
 time.
@@ -131,8 +131,8 @@ XWayland.
 
 ## Quick answers
 
-From the desktop app, a small fast model (Claude Haiku 5.5) looks at your screen first and answers in
-about a second:
+From the desktop app, a small fast model (Claude Haiku 5.5) looks at your screen first and answers in a
+second or two:
 
 - **"Where do I change my password?"** It rings the right menu item and says so.
 - **"Turn on quiet hours."** It flips the switch, presses Save, and tells you when it's on.
@@ -140,13 +140,14 @@ about a second:
 - **"Why does our code send two emails?"** The screen can't answer that, so it goes to your coding session,
   with a note of what was already said and done.
 
-You don't pick a mode; it goes by what you say. Each click and each new look at the screen takes about a
-second. Stop it with ✕ or the hotkey. Once an answer is up, the hotkey asks the next question. If a
+You don't pick a mode; it goes by what you say. On a longer job, each click and the look that follows take
+a second or two. Stop it with ✕ or the hotkey. Once an answer is up, the hotkey asks the next question. If a
 session is listening, an answer also has a **More from** button that passes the same question on.
 
 It asks before anything that can't be taken back or that reaches another person, it leaves paying to you,
 and it won't type into a password box. It needs the `claude` command, signed in; without it, every
-question goes to your session as before. So far it has only been tried on a Mac.
+question goes to your session as before. While the desktop app runs, it keeps one Claude process open
+(about 160 MB) so that answers start at once. So far it has only been tried on a Mac.
 
 ## Using it
 

@@ -14,11 +14,11 @@
 
   // The model is told to ask before anything that can't be taken back. This is the second lock, and it
   // reads the words really on the button, not only what the model calls it.
-  const LASTING = /^(send|post|publish|submit|delete|remove|erase|discard|share|invite|book|subscribe|unsubscribe|merge|deploy|transfer|approve|sign out|log out|cancel (my |the |your )?(subscription|plan|order|booking|membership|account))\b/i;
+  const LASTING = /^(send|post|publish|submit|delete|remove|erase|discard|empty|reset|replace|overwrite|uninstall|share|invite|call|book|subscribe|unsubscribe|upgrade|renew|merge|deploy|transfer|approve|sign out|log out|shut down|restart|cancel (my |the |your )?(subscription|plan|order|booking|membership|account))\b/i;
   const PAYING = /^(pay|buy|purchase|place (your |the )?order|order now|donate)\b/i;
   const SAVING = /^save( changes| settings| draft)?$/i;
   // Enter in one of these sends what was typed.
-  const MESSAGE = /message|reply|comment|post|chat|tweet/i;
+  const MESSAGE = /^(?!.*(search|find|filter)).*(message|reply|comment|post|chat|tweet)/i;
 
   // Built-in voice and hand font: fetched now, while the person is still typing.
   const engine = window.Chalktalk
@@ -304,7 +304,7 @@
         }[move.move];
         const ok = await SCREEN.act({ ...point, ...doing[0] }).catch((e) => e);
         if (!going()) return;
-        if (ok === "password") return finish(mine, "Passwords are yours to type. Here's the box.", spot);
+        if (ok === "password") return finish(mine, "That box is protected, like one for a password, so it's yours to type in.", spot);
         if (ok !== true) {
           return finish(mine, "I can't click yet. Allow Chalktalk under System Settings, Privacy & Security, Accessibility, then ask again.", null);
         }
@@ -327,8 +327,10 @@
   // A session's short answer: { say, box? }, with box in this window's coordinates.
   function play({ say, box }) {
     clear();
+    if (SCREEN) SCREEN.giveBack();
     return finish(turn, say, box ? ring({ label: box }) : null);
   }
 
+  addEventListener("pagehide", clear);
   window.__chalktalkQuick = { answer, play, clear };
 })();

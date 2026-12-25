@@ -260,12 +260,18 @@ fn on_screen() -> Vec<OnScreen> {
 /// skipping Chalktalk's own windows, and waits briefly for it to come forward.
 #[cfg(target_os = "macos")]
 fn activate_app_at(x: f64, y: f64) {
+    const MENU: i64 = 101;
     let me = std::process::id() as i64;
-    let owner = on_screen().into_iter().find(|w| {
+    let mut here = on_screen();
+    here.retain(|w| {
         let r = w.bounds;
-        w.pid != me && w.layer == 0 && x >= r.origin.x && y >= r.origin.y && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height
+        w.pid != me && x >= r.origin.x && y >= r.origin.y && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height
     });
-    if let Some(w) = owner {
+    // An open menu belongs to the app in front, and closes when another one comes forward.
+    if here.iter().any(|w| w.layer == MENU) {
+        return;
+    }
+    if let Some(w) = here.iter().find(|w| w.layer == 0) {
         activate(w.pid as i32);
     }
 }
