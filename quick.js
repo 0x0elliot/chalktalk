@@ -46,7 +46,7 @@
   marks.style.cssText = "position:absolute;inset:0;overflow:visible;filter:drop-shadow(0 0 2px rgba(255,255,255,.9))";
   const bubble = document.createElement("div");
   bubble.style.cssText =
-    "position:absolute;display:none;box-sizing:border-box;max-width:min(360px,calc(100vw - 24px));padding:10px 14px 11px;border-radius:14px;background:#2c2c2a;color:#fff;font:20px/1.25 'Patrick Hand',system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);pointer-events:auto;transition:opacity .5s ease";
+    "position:absolute;display:none;box-sizing:border-box;max-width:min(360px,calc(100vw - 24px));padding:10px 14px 11px;border-radius:14px;border:1px solid #fff3;background:#2c2c2a;color:#fff;font:20px/1.25 'Patrick Hand',system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);pointer-events:auto;transition:opacity .5s ease";
   root.append(css, marks, bubble);
 
   // Each new question, ✕ and hand-over takes a new turn, which ends whatever was running.
@@ -103,6 +103,18 @@
     const length = line.getTotalLength();
     line.style.cssText = `stroke-dasharray:${length};stroke-dashoffset:${length};animation:chalktalkInk .28s ease-out forwards`;
     return { left: cx - rx, top: cy - ry, right: cx + rx, bottom: cy + ry };
+  }
+
+  // Asked about something they circled, the model often gives the circle's own middle or corner as the
+  // place. Their circle is the better ring then.
+  const edges = (c) => ({ left: c.x, top: c.y, right: c.x + c.w, bottom: c.y + c.h });
+  function theirs(at, c) {
+    if (!c || at.label) return false;
+    const across = Math.abs(at.x - c.x - c.w / 2);
+    const down = Math.abs(at.y - c.y - c.h / 2);
+    const middle = across < 12 && down < 12;
+    const within = across < c.w / 2 + 16 && down < c.h / 2 + 16;
+    return middle || (within && (across > c.w / 2 - 16 || down > c.h / 2 - 16));
   }
 
   function button(label, strong, onClick) {
@@ -174,7 +186,7 @@
     // Safari sometimes never says a voice has finished, so the words get a time of their own too.
     await Promise.all([Promise.race([speak(text), sleep(4000 + text.length * 110)]), sleep(text.length * 45)]);
     await sleep(HOLD_MS);
-    while (mine === turn && bubble.matches(":hover")) await sleep(300);
+    while (mine === turn && (SCREEN ? SCREEN.over(bubble) : bubble.matches(":hover"))) await sleep(300);
     if (mine !== turn) return;
     bubble.style.opacity = "0";
     marks.replaceChildren();
@@ -211,7 +223,18 @@
     let last = "";
     let lost = 0;
     let field = "";
+    let line = null;
+    let entered = false;
     let first = true;
+    // The model judges a picture from a second ago. If the screen has moved on since, it looks again: once
+    // a step before it clicks somewhere, once after they say yes, and once before it says it's done.
+    const looked = new Set();
+    const moved = async (when, at, since) => {
+      if (looked.has(when) || (await SCREEN.same(at && at.x, at && at.y))) return false;
+      looked.add(when);
+      [did, acted] = [since, true];
+      return true;
+    };
     try {
       await SCREEN.giveBack();
       for (;;) {
@@ -241,8 +264,10 @@
           [did, acted] = ["Waited a moment.", false];
           continue;
         }
-        if (move.move === "say") return finish(mine, say, spot, more());
-        if (move.move === "done") return finish(mine, say || "Done.", spot);
+        if (move.move === "say" || move.move === "done") {
+          if (told.length && (await moved("done", null, "The screen changed after that picture."))) continue;
+          return move.move === "say" ? finish(mine, say, spot, more()) : finish(mine, say || "Done.", spot);
+        }
 
         const typing = move.move === "type" || move.move === "replace";
         const pressing = move.move === "click" || move.move === "doubleclick";
@@ -254,8 +279,11 @@
           continue;
         }
 
+        if (at && (await moved("aim", at, "Nothing done yet: the screen changed first."))) continue;
+        if (!going()) return;
+
         if (move.move === "show" || move.move === "start") {
-          spot = ring(at);
+          spot = ring(theirs(at, q.circled) ? { label: edges(q.circled) } : at);
           told.push(`Pointed at "${name}" and said: ${say}`);
           if (move.move === "show") return finish(mine, say, spot, more());
           show(say, spot, { busy: Boolean(q.agent()) });
@@ -286,6 +314,7 @@
           if (!going()) return;
           if (!yes) return close();
           await SCREEN.giveBack();
+          if (at && (await moved("yes", at, "They said yes, but the screen changed before it was done."))) continue;
           show(`${name || "On it"}…`, spot, { busy: true });
         } else {
           show(first && move.say ? move.say : typing ? `Typing in "${name}"` : move.move === "scroll" ? `Scrolling ${move.up ? "up" : "down"}` : name || `Pressing ${move.key}`, spot, { busy: true });
@@ -293,7 +322,11 @@
         }
         first = false;
 
-        const point = at ? { x: at.x, y: at.y } : {};
+        // After Enter the cursor is on a new line, and another click on the old one would take it back there.
+        const stays = move.move === "type" && entered && line != null && Math.abs(at.y - line) <= 40;
+        const point = at && !stays ? { x: at.x, y: at.y } : {};
+        entered = move.move === "key" && move.key === "Enter";
+        if (at) line = at.y;
         const doing = {
           click: [{}, `Clicked "${name}" at ${move.x},${move.y}.`],
           doubleclick: [{ clicks: 2 }, `Double-clicked "${name}" at ${move.x},${move.y}.`],
@@ -310,6 +343,7 @@
         }
         if (typing) field = name;
         [did, acted] = [doing[1], true];
+        looked.clear();
         told.push(doing[1]);
       }
     } catch (e) {

@@ -36,6 +36,7 @@ Requests ("open", "take me to", "turn on", "upvote", "download", "reply") you do
 - When the page has a Save button, a change isn't finished until you have clicked it.
 - If a click changed nothing you can see, don't click it again: write DONE, and say what you clicked and that nothing showed yet.
 - The words you type are the ones that belong in the field, never the whole request. Asked "Tell Heron I'm late", you type I'm late. Asked "Let Heron know dinner is at six", you type Dinner is at six. Asked "Reply sure, five works", you type Sure, five works. Asked "Search for blue kettles", you type blue kettles.
+- To start a new line in a document or note: CLICK just after its last word, then KEY Enter, then TYPE.
 - Put CONFIRM in front of the one move that can't be taken back or that reaches another person: send, post, publish, submit, delete, remove, share, invite, order, book, cancel, merge, deploy. For example CONFIRM CLICK "Send heron" 1410,863 or CONFIRM KEY Enter. Line 2 is then the short question to ask them. Do everything else first and check it in the picture, so this is the last move. Nothing else needs CONFIRM, and neither does saving.
 - Passwords, one-time codes, card details and paying are theirs to do. "Set my password to abc" gets SHOW on the password box and "Passwords are yours to type. Here's the box." With no such box on screen, use SAY.
 
@@ -91,7 +92,10 @@ export function readMove(reply: string): Move {
   return move;
 }
 
-type Turn = { text: string; answer: (text: string) => void; fail: (error: Error) => void; over: () => void };
+type Turn = { text: string; at: number; answered: boolean; answer: (text: string) => void; fail: (error: Error) => void; over: () => void };
+
+// Answers take one to three seconds. Now and then one never starts, and a minute can go by.
+const STUCK_MS = 6000;
 
 class Eye {
   private proc;
@@ -143,7 +147,10 @@ class Eye {
       const { type, delta } = event.event;
       if (delta?.type === "text_delta") turn.text += delta.text;
       // The words are complete here; the rest of the turn is bookkeeping nobody needs to wait for.
-      if (type === "content_block_stop" && turn.text) turn.answer(turn.text);
+      if (type === "content_block_stop" && turn.text) {
+        turn.answered = true;
+        turn.answer(turn.text);
+      }
     }
     if (event.type === "result") {
       if (event.is_error) turn.fail(new Error(String(event.result || "Claude Code couldn't answer").slice(0, 200)));
@@ -162,12 +169,16 @@ class Eye {
               fail(new Error("Claude Code closed"));
               return over();
             }
-            this.turn = { text: "", answer, fail, over };
+            this.turn = { text: "", at: Date.now(), answered: false, answer, fail, over };
             this.proc.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`);
             this.proc.stdin.flush();
           }),
       );
     });
+  }
+
+  get stuck(): boolean {
+    return Boolean(this.turn && !this.turn.answered && Date.now() - this.turn.at > STUCK_MS);
   }
 
   close(): void {
@@ -179,7 +190,7 @@ class Eye {
 // How far back "and the other one" can reach.
 const RECENT_MS = 10 * 60_000;
 
-// Two slips worth asking again about. About one time in thirty the model types all of "Tell Maya I'm
+// Slips worth asking again about. About one time in thirty the model types all of "Tell Maya I'm
 // late" into the message box, and about one time in a hundred it repeats a place from its examples.
 const EXAMPLES = new Set([...PROMPT.matchAll(/ (\d+,\d+)/g)].map((m) => m[1]));
 const TALKING = /^(please |can you |could you )?(tell|ask|reply|respond|answer|say|write|message|text|let|type|search|rename|call|name|put|send|post)\b/i;
@@ -209,6 +220,8 @@ export class Quick {
   }
 
   async look({ image, ask, did, circled, app, window }: Look): Promise<Move> {
+    // Asking again gets a new process, not a place in the queue behind the stuck one.
+    if (ask != null && this.eye?.stuck) this.eye.close();
     this.ready();
     const eye = this.eye!;
     const words = [];
@@ -219,20 +232,21 @@ export class Quick {
       this.past = this.past.filter((p) => Date.now() - p.at < RECENT_MS).slice(-3);
       for (const p of this.past) words.push(`A moment ago they said: ${p.ask}`, `You answered: ${p.say}`);
       words.push(`In front now: ${app || "an app"}${window ? `, "${window}"` : ""}.`);
-      if (circled) words.push(`They circled the area from ${circled.x},${circled.y} to ${circled.x + circled.w},${circled.y + circled.h}.`);
+      if (circled) words.push(`They circled the area around ${Math.round(circled.x + circled.w / 2)},${Math.round(circled.y + circled.h / 2)}, ${circled.w} wide and ${circled.h} high.`);
       words.push(`They say: ${ask}`);
       this.past.push({ at: Date.now(), ask, say: "" });
     } else words.push(`${did} Here is the screen now. They asked: ${this.past.at(-1)?.ask}`, "Your next move? DONE only when every part of that is finished. Line 2 only with DONE or CONFIRM.");
+    const last = this.past.at(-1);
     let move = readMove(
       await eye.ask([
         { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
         { type: "text", text: words.join("\n") },
       ]),
     );
-    const last = this.past.at(-1);
     let slip = "";
     if (EXAMPLES.has(`${move.x},${move.y}`)) slip = "That place is from the examples, not from this picture. Look again.";
     else if (last && move.text && TALKING.test(last.ask) && bare(move.text) === bare(last.ask)) slip = "That types their whole request to you. The same move again, with only the words that belong in the field.";
+    else if (move.text === "") slip = "That has no words to type. The same move again, with the words after the place.";
     if (slip) move = readMove(await eye.ask([{ type: "text", text: slip }]));
     // A card number does the other half no good either, so it stays here.
     if (last && move.move === "pass" && CARD.test(last.ask)) move = { move: "say", say: "Card details are yours to type." };

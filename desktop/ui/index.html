@@ -16,13 +16,18 @@
         done: () => invoke("done"),
         act: (a) => invoke("act", { act: a }),
         look: (after) => invoke("look", { after }),
+        same: (x, y) => invoke("same", { x, y }),
         aim: (x, y, name, field) => invoke("aim", { x, y, name, field }),
         giveBack: () => invoke("give_back"),
         rest: (resting) => invoke("rest", { resting }),
+        // A Mac tells a page about the pointer only while its window has the keyboard, and ours rarely does.
+        over: (el) => el.contains(document.elementFromPoint(pointer.x, pointer.y)),
       };
 
       let hit = null;
+      let pointer = { x: -1, y: -1 };
       window.__chalktalkHit = (x, y) => {
+        pointer = { x, y };
         const el = document.elementFromPoint(x, y);
         const now = Boolean(el) && el !== document.documentElement && el !== document.body;
         if (now === hit) return;

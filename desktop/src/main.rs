@@ -305,12 +305,32 @@ fn front_app() -> Option<u32> {
 /// Hands the keyboard back to the app the user was in: once their question is asked, and again after
 /// they press one of our buttons.
 #[tauri::command(async)]
-fn give_back(state: tauri::State<Overlay>) {
+fn give_back(window: WebviewWindow, state: tauri::State<Overlay>) {
     let _pid = state.front.load(Ordering::SeqCst);
+    set_level(&window, OVER_MENUS);
     #[cfg(target_os = "macos")]
     if _pid != 0 {
         activate(_pid as i32);
     }
+}
+
+// An answer can point at the Dock, the menu bar or an open menu, so it is drawn over them. The question
+// box stays under them.
+const OVER_WINDOWS: isize = 3;
+const OVER_MENUS: isize = 102;
+
+fn set_level(window: &WebviewWindow, _level: isize) {
+    #[cfg(target_os = "macos")]
+    {
+        let w = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns) = w.ns_window() {
+                let _: () = unsafe { objc2::msg_send![ns as *mut objc2::runtime::AnyObject, setLevel: _level] };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
 }
 
 #[tauri::command]
@@ -409,14 +429,40 @@ fn may_look() -> bool {
     true
 }
 
-// The menu bar's clock and a blinking cursor are not news.
+// A blinking cursor is not news.
+fn alike<'a>(a: impl Iterator<Item = &'a [u8]>, b: impl Iterator<Item = &'a [u8]>) -> bool {
+    let differs = |(p, q): &(&[u8], &[u8])| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 24);
+    a.zip(b).filter(differs).take(81).count() <= 80
+}
+
+// Neither is the menu bar's clock.
 fn same_picture(a: &RgbaImage, b: &RgbaImage) -> bool {
-    if a.dimensions() != b.dimensions() {
+    let skip = a.width() as usize * 4 * 30;
+    a.dimensions() == b.dimensions() && alike(a.as_raw()[skip..].chunks_exact(4), b.as_raw()[skip..].chunks_exact(4))
+}
+
+/// Whether the screen is still what the model was shown a second ago: all of it, or just around a
+/// place it is about to click. A page can finish loading, or a window open, while the model thinks.
+#[tauri::command(async)]
+fn same(app: AppHandle, state: tauri::State<Overlay>, x: Option<f64>, y: Option<f64>) -> bool {
+    let now = overlay(&app).and_then(|w| w.current_monitor().ok().flatten()).and_then(|m| grab(&m, false));
+    let guard = state.looked.lock().unwrap();
+    let (Some(now), Some(looked)) = (now, guard.as_ref()) else { return true };
+    let then = &looked.picture;
+    let (Some(x), Some(y)) = (x, y) else { return same_picture(then, &now) };
+    if then.dimensions() != now.dimensions() {
         return false;
     }
-    let skip = a.width() as usize * 4 * 30;
-    let differs = |(p, q): &(&[u8], &[u8])| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 24);
-    a.as_raw()[skip..].chunks_exact(4).zip(b.as_raw()[skip..].chunks_exact(4)).filter(differs).take(81).count() <= 80
+    let (w, h) = (then.width() as f64, then.height() as f64);
+    let at = |v: f64, offset: f64, reach: f64, end: f64| {
+        let middle = (v + offset) * looked.scale;
+        let from = (middle - reach * looked.scale).clamp(0.0, end);
+        (from as u32, ((middle + reach * looked.scale).clamp(0.0, end) - from) as u32)
+    };
+    let ((left, wide), (top, high)) = (at(x, looked.offset.0, 60.0, w), at(y, looked.offset.1, 20.0, h));
+    let part = |p: &RgbaImage| imageops::crop_imm(p, left, top, wide, high).to_image().into_raw();
+    let (a, b) = (part(then), part(&now));
+    alike(a.chunks_exact(4), b.chunks_exact(4))
 }
 
 /// What the quick model sees: the screen now, one pixel per point where that fits what the model
@@ -510,10 +556,15 @@ fn frontmost_window() -> (String, String, u32) {
         .iter()
         .filter(|w| w.pid().map(|p| p != ours).unwrap_or(true) && !w.is_minimized().unwrap_or(false) && w.width().unwrap_or(0) > 0)
         .collect();
-    let pick = candidates
-        .iter()
-        .find(|w| w.is_focused().unwrap_or(false))
-        .or_else(|| candidates.iter().min_by_key(|w| w.z().unwrap_or(i32::MAX)));
+    // System panels such as Notification Centre are always on top, and nobody works in them.
+    #[cfg(target_os = "macos")]
+    let top = {
+        let on_top = on_screen().iter().find(|w| w.layer == 0 && w.pid != ours as i64).map(|w| w.id);
+        candidates.iter().find(|w| w.id().ok() == on_top)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let top = candidates.iter().min_by_key(|w| w.z().unwrap_or(i32::MAX));
+    let pick = candidates.iter().find(|w| w.is_focused().unwrap_or(false)).or(top);
     match pick {
         Some(w) => (w.app_name().unwrap_or_default(), w.title().unwrap_or_default(), w.pid().unwrap_or(0)),
         None => (String::new(), String::new(), 0),
@@ -548,6 +599,7 @@ fn show(app: &AppHandle, mode: &str) {
     let _ = window.set_position(*monitor.position());
     let _ = window.set_size(*monitor.size());
     let _ = window.set_ignore_cursor_events(false);
+    set_level(&window, OVER_WINDOWS);
     let _ = window.show();
     let _ = window.set_focus();
     state.showing.store(true, Ordering::SeqCst);
@@ -564,9 +616,16 @@ fn show(app: &AppHandle, mode: &str) {
 
 fn hide(app: &AppHandle) {
     let Some(window) = overlay(app) else { return };
-    app.state::<Overlay>().showing.store(false, Ordering::SeqCst);
+    let state = app.state::<Overlay>();
+    state.showing.store(false, Ordering::SeqCst);
     let _ = window.hide();
     let _ = window.eval("location.reload()");
+    // A Mac leaves the keyboard with us after our window closes. If they moved on, it's already elsewhere.
+    #[cfg(target_os = "macos")]
+    if objc2_app_kit::NSRunningApplication::currentApplication().isActive() {
+        let pid = state.front.load(Ordering::SeqCst) as i32;
+        std::thread::spawn(move || activate(pid));
+    }
 }
 
 #[tauri::command]
@@ -734,7 +793,7 @@ fn follow_cursor(app: AppHandle) {
 fn main() {
     tauri::Builder::default()
         .manage(Overlay::default())
-        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, look, aim, give_back, rest])
+        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, look, same, aim, give_back, rest])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
