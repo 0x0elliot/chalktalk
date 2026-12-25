@@ -4,6 +4,8 @@
   } catch {}
   window.__sketchPoint = null;
   if (window.__chalktalkQuick) window.__chalktalkQuick.clear();
+  if (window.__chalktalkWaiting) window.__chalktalkWaiting();
+  window.__chalktalkWaiting = null;
 
   const KEY = window.__chalktalkKey || "";
   const K = `k=${encodeURIComponent(KEY)}`;
@@ -303,6 +305,7 @@
 
   let pill = null;
   let pillBody = null;
+  let waiting = true;
   function showPill(color, text, plan = [], step = 0, reply = "") {
     if (!pill) {
       pill = document.createElement("div");
@@ -312,9 +315,19 @@
       pillBody.style.cssText = "display:flex;flex-direction:column;gap:6px";
       pill.append(pillBody);
       movable(pill, "answer", () => {
+        if (SCREEN) return SCREEN.done();
         pill.style.display = "none";
       });
       document.documentElement.append(pill);
+      // The hotkey asks the next question meanwhile. In the desktop app an answer to this one opens on its own.
+      if (SCREEN) {
+        SCREEN.rest(true);
+        const note = pill;
+        window.__chalktalkWaiting = () => {
+          waiting = false;
+          note.remove();
+        };
+      }
     }
     pillBody.innerHTML = "";
     if (reply) {
@@ -363,11 +376,13 @@
   }
 
   function waitForLesson(until) {
+    if (!waiting) return;
     const again = (ms) => Date.now() < until && setTimeout(() => waitForLesson(until), ms);
     const q = `?tab=${window.__sketchTab}${window.__sketchSession ? `&session=${encodeURIComponent(window.__sketchSession)}` : ""}&${K}`;
     fetch(`http://127.0.0.1:47321/status${q}`)
       .then((r) => r.json())
       .then(async (s) => {
+        if (!waiting) return;
         if (s.session && !window.__sketchSession) window.__sketchSession = s.session;
         if (s.agent) agent = s.agent;
         if (s.lesson) {
@@ -375,6 +390,7 @@
           (0, eval)(await (await fetch("http://127.0.0.1:47321/explain.js")).text());
           if (pill) pill.remove();
           pill = null;
+          if (SCREEN) SCREEN.rest(false);
           return window.__sketchExplain(lesson);
         }
         if (s.claude === "thinking") {
@@ -386,6 +402,7 @@
         again(1500);
       })
       .catch(() => {
+        if (!waiting) return;
         showPill("#E24B4A", "Chalktalk is off · your note is on your clipboard");
         again(3000);
       });

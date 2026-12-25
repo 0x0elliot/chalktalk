@@ -150,8 +150,9 @@ second or two:
   with a note of what was already said and done.
 
 You don't pick a mode; it goes by what you say. On a longer job, each click and the look that follows take
-a second or two. Stop it with ✕ or the hotkey. Once an answer is up, the hotkey asks the next question. If a
-session is listening, an answer also has a **More from** button that passes the same question on.
+a second or two. Stop it with ✕ or the hotkey. Once an answer is up, or a question is waiting for your
+session, the hotkey asks the next question. If a session is listening, an answer also has a **More from**
+button that passes the same question on.
 
 It asks before a press that can't be put back, spends money or reaches other people, it leaves paying to
 you, and it won't type into a password box. It judges each press itself and can get one wrong: of 80 test
