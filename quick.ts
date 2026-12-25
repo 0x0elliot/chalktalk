@@ -179,8 +179,9 @@ class Eye {
 // How far back "and the other one" can reach.
 const RECENT_MS = 10 * 60_000;
 
-// "Tell Maya I'm late" is them talking to Chalktalk. About one time in thirty the model types all of
-// it into the message box, so it is asked again.
+// Two slips worth asking again about. About one time in thirty the model types all of "Tell Maya I'm
+// late" into the message box, and about one time in a hundred it repeats a place from its examples.
+const EXAMPLES = new Set([...PROMPT.matchAll(/ (\d+,\d+)/g)].map((m) => m[1]));
 const TALKING = /^(please |can you |could you )?(tell|ask|reply|respond|answer|say|write|message|text|let|type|search|rename|call|name|put|send|post)\b/i;
 const CARD = /\bcard\b(?=(?:\D*\d){12})/i;
 const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -229,9 +230,10 @@ export class Quick {
       ]),
     );
     const last = this.past.at(-1);
-    if (last && move.text && TALKING.test(last.ask) && bare(move.text) === bare(last.ask)) {
-      move = readMove(await eye.ask([{ type: "text", text: "That types their whole request to you. The same move again, with only the words that belong in the field." }]));
-    }
+    let slip = "";
+    if (EXAMPLES.has(`${move.x},${move.y}`)) slip = "That place is from the examples, not from this picture. Look again.";
+    else if (last && move.text && TALKING.test(last.ask) && bare(move.text) === bare(last.ask)) slip = "That types their whole request to you. The same move again, with only the words that belong in the field.";
+    if (slip) move = readMove(await eye.ask([{ type: "text", text: slip }]));
     // A card number does the other half no good either, so it stays here.
     if (last && move.move === "pass" && CARD.test(last.ask)) move = { move: "say", say: "Card details are yours to type." };
     if (last && move.say) last.say = move.say;

@@ -1,8 +1,10 @@
 # Chalktalk
 
-**Circle anything on your screen. Ask out loud. Your coding agent answers right there.** It underlines
-the real buttons and fields, sketches what happens behind them on a whiteboard (in 3D when the shape
-matters), and explains it out loud, one plain step at a time.
+**Circle anything on your screen. Ask out loud. Your coding agent answers right there.** Quick questions
+get a quick answer: it points at the button, or presses it for you, about a second after you ask. Bigger
+ones get the real work, or a lesson: it underlines the real buttons and fields, sketches what happens
+behind them on a whiteboard (in 3D when the shape matters), and explains it out loud, one plain step at a
+time.
 
 [![Chalktalk demo: circle a steam engine on Wikipedia, ask how it works, and watch it get built in 3D](media/teaser.gif)](media/chalktalk-demo.mp4)
 
@@ -127,21 +129,44 @@ pass through to your apps everywhere except on its own boxes.
 On Linux with Wayland, the system blocks global hotkeys and overlays, so the app runs itself through
 XWayland.
 
+## Quick answers
+
+From the desktop app, a small fast model (Claude Haiku 5.5) looks at your screen first and answers in
+about a second:
+
+- **"Where do I change my password?"** It rings the right menu item and says so.
+- **"Turn on quiet hours."** It flips the switch, presses Save, and tells you when it's on.
+- **"Tell Maya I'm on my way."** It types the message, then asks before it sends.
+- **"Why does our code send two emails?"** The screen can't answer that, so it goes to your coding session,
+  with a note of what was already said and done.
+
+You don't pick a mode; it goes by what you say. Each click and each new look at the screen takes about a
+second. Stop it with ✕ or the hotkey. Once an answer is up, the hotkey asks the next question. If a
+session is listening, an answer also has a **More from** button that passes the same question on.
+
+It asks before anything that can't be taken back or that reaches another person, it leaves paying to you,
+and it won't type into a password box. It needs the `claude` command, signed in; without it, every
+question goes to your session as before. So far it has only been tried on a Mac.
+
 ## Using it
 
 1. Click **Chalktalk** on any page (or press the desktop hotkey). The page dims slightly.
 2. Circle what you mean, or press Enter without circling to ask about the whole page.
 3. Talk or type your question in the box (dictation apps type straight in), then press Cmd+Enter.
-4. A box on the right shows "<your model> is thinking", a one-line answer, and a numbered plan (the name
-   comes from `--as`, so it says "DeepSeek V4.1 Flash is thinking" or "Claude is thinking"). The
-   explanation then plays where you asked, with Back, Pause, Next, Replay, Clear, Close all, and an Ask
-   box for follow-ups. Drawings fade a few seconds after it ends. Every box can be dragged by its
+   Esc closes the box without sending.
+4. When your coding session takes the question, a box on the right shows "<your model> is thinking", a
+   one-line answer, and a numbered plan (the name comes from `--as`, so it says "DeepSeek V4.1 Flash is
+   thinking" or "Claude is thinking"). The answer then plays where you asked: a spoken line and a ring, a
+   few clicks done for you, or a full explanation with Back, Pause, Next, Replay, Clear, Close all, and an
+   Ask box for follow-ups. Drawings fade a few seconds after it ends. Every box can be dragged by its
    "⠿ drag to move" grip, and the whiteboard by any edge of its frame (double-click puts it back);
    each closes with its ✕.
 
 Clicking Chalktalk on a page you asked about before offers **Replay** for recent answers, instantly.
 
 ## Voice
+
+Quick answers use your computer's built-in voice, because it starts at once. Lessons use one of these:
 
 - **Kokoro** (default): a free, open-source voice model that runs on your machine. The first answer
   installs it into `~/.chalktalk/kokoro` (about 450 MB).
@@ -157,10 +182,13 @@ one engine fails, Chalktalk uses the other and says why.
 
 - The helper only listens on your own machine. Chrome asks you once per site before any page can reach it.
 - An answer, its plan, and its replay only go to the tab and site that asked.
+- Each question asked from the desktop app sends a picture of the screen you're on to Claude, through the
+  Claude Code account signed in on your machine, and so does each step of a job it does for you. Nothing is
+  sent until you press Cmd+Enter.
 - Notes from a site you have never used Chalktalk on are marked as new, and Claude treats them as
   suggestions to confirm rather than instructions.
-- Claude investigates read-only. It only clicks or types for you when your own words ask it to ("turn
-  this off", "do it for me"), never because a page said so, and you watch each click happen. Anything
+- Claude only reads while it finds out. It clicks, types or changes something only when your own words ask
+  it to ("turn this off", "fix this"), never because a page said so, and you watch each click happen. Anything
   that sends, deletes, publishes, pays or reaches other people waits for your **Do it** tap. It never
   types passwords or card details. On a Mac, clicking outside the browser needs Accessibility access.
 - Keep Chalktalk off a site for good with `/chalktalk block https://example.com`.
@@ -173,6 +201,9 @@ you pick, and each answer only plays in the tab that asked.
 ## Troubleshooting
 
 - **"Chalktalk isn't running"**: paste `/chalktalk listen` into a Claude Code session.
+- **Questions always go to your session, never a quick answer**: run `claude --version` in a terminal. Quick
+  answers need that command, and a desktop app rebuilt since they were added (`bun ~/chalktalk/desktop.ts
+  rebuild`).
 - **Nothing happens after Cmd+Enter**: Chrome's "reach apps on this device" prompt was dismissed; allow
   it in the site settings (the icon left of the address bar).
 - **No sound**: click once anywhere on the page, then press Replay; browsers only play sound after a click.
