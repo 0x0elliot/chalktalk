@@ -889,6 +889,9 @@ fn main() {
         return;
     }
     tauri::Builder::default()
+        // This and the window's focused(false) keep us from asking to be in front at the start. macOS remembers
+        // either wish until our first submenu opens: then the menu closes and the keyboard leaves their app.
+        .activate_ignoring_other_apps(false)
         .manage(Overlay::default())
         .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, look, same, aim, give_back, rest])
         .setup(|app| {
@@ -907,6 +910,7 @@ fn main() {
                 // The app under us has the keyboard, and our buttons should still work on the first click.
                 .accept_first_mouse(true)
                 .visible(false)
+                .focused(false)
                 .build()?;
 
             let poller = app.handle().clone();
