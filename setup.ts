@@ -46,11 +46,12 @@ Where should Chalktalk read your ElevenLabs key from? It never stores the key it
   }
   const voiceId = await ask("ElevenLabs voice id (Enter for the default): ");
   if (voiceId) config.elevenlabsVoice = voiceId;
-} else {
-  config.voice = "phonon";
+} else if (config.voice === "elevenlabs") {
+  // Back to whichever of its own voices speaks first. One picked in the menu stays.
+  delete config.voice;
 }
 
 io.close();
 await mkdir(HOME, { recursive: true });
 await Bun.write(FILE, `${JSON.stringify(config, null, 2)}\n`);
-process.stdout.write(`\nSaved ${FILE}. Change it any time with: bun setup.ts\nSwitch voices on the fly with the desktop app's voice hotkey.\n`);
+process.stdout.write(`\nSaved ${FILE}. Change it any time with: bun setup.ts\nThe desktop app's menu switches voices too.\n`);

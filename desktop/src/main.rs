@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, ShortcutState};
@@ -22,10 +22,14 @@ use xcap::image::{imageops, RgbaImage};
 const HOTKEY: &str = "ctrl+alt+c";
 const VOICE_HOTKEY: &str = "ctrl+alt+v";
 const ASK_HOTKEY: &str = "ctrl+alt+a";
+/// The voices in the menu, and what each says there. config.json has them in lower case, and voice.ts
+/// knows the first two. The first speaks until another is picked.
+const VOICES: [(&str, &str); 3] = [("Hadley", "Hadley"), ("Easton", "Easton"), ("ElevenLabs", "ElevenLabs (lessons only)")];
 
 struct Tray {
     icon: TrayIcon,
-    voice: MenuItem<tauri::Wry>,
+    voice: Submenu<tauri::Wry>,
+    voices: Vec<CheckMenuItem<tauri::Wry>>,
 }
 
 fn config_path() -> PathBuf {
@@ -36,41 +40,47 @@ fn read_config() -> Value {
     std::fs::read_to_string(config_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}))
 }
 
-fn current_voice() -> String {
-    read_config()["voice"].as_str().unwrap_or("phonon").to_string()
+fn current_voice() -> usize {
+    let config = read_config();
+    let picked = config["voice"].as_str().unwrap_or_default();
+    VOICES.iter().position(|(name, _)| name.eq_ignore_ascii_case(picked)).unwrap_or(0)
 }
 
-fn voice_name(voice: &str) -> &'static str {
-    if voice == "elevenlabs" { "ElevenLabs" } else { "Phonon" }
-}
-
-fn voice_label(voice: &str) -> String {
+fn voice_label(voice: usize) -> String {
     let key = if cfg!(target_os = "macos") { "⌃⌥V" } else { "Ctrl+Alt+V" };
-    format!("Voice: {}  ({key} switches)", voice_name(voice))
+    format!("Voice: {}  ({key} switches)", VOICES[voice].0)
 }
 
-fn switch_voice(app: &AppHandle) {
+fn pick_voice(app: &AppHandle, voice: usize) {
     let mut config = read_config();
     if !config.is_object() {
         config = json!({});
     }
-    let next = if config["voice"].as_str() == Some("elevenlabs") { "phonon" } else { "elevenlabs" };
-    config["voice"] = json!(next);
+    let (name, label) = VOICES[voice];
+    config["voice"] = json!(name.to_lowercase());
     let path = config_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap_or_default());
-    let name = voice_name(next);
     if let Some(tray) = app.try_state::<Tray>() {
-        let _ = tray.voice.set_text(voice_label(next));
+        let _ = tray.voice.set_text(voice_label(voice));
+        for (i, item) in tray.voices.iter().enumerate() {
+            let _ = item.set_checked(i == voice);
+        }
         let _ = tray.icon.set_tooltip(Some(format!("Chalktalk · voice: {name}")));
         #[cfg(target_os = "macos")]
         {
+            static SHOWN: AtomicU32 = AtomicU32::new(0);
             let _ = tray.icon.set_title(Some(format!("Voice: {name}")));
+            let shown = SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
             let handle = app.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(2500));
+                // Another press since then shows a name of its own, for just as long.
+                if SHOWN.load(Ordering::SeqCst) != shown {
+                    return;
+                }
                 if let Some(tray) = handle.try_state::<Tray>() {
                     let _ = tray.icon.set_title(None::<String>);
                 }
@@ -80,11 +90,16 @@ fn switch_voice(app: &AppHandle) {
     if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
         if let Some(window) = overlay(app) {
             let _ = window.eval(&format!(
-                "(() => {{ const d = document.createElement('div'); d.textContent = 'Voice: {name}. New answers use it.'; d.style.cssText = 'position:fixed;top:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;z-index:2147483647;box-shadow:0 8px 24px #0004;pointer-events:none'; document.body.append(d); setTimeout(() => d.remove(), 2200); }})()"
+                "(() => {{ document.getElementById('chalktalk-voice')?.remove(); const d = document.createElement('div'); d.id = 'chalktalk-voice'; d.textContent = 'Voice from now on: {label}'; d.style.cssText = 'position:fixed;top:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;z-index:2147483647;box-shadow:0 8px 24px #0004;pointer-events:none'; document.body.append(d); setTimeout(() => d.remove(), 2200); }})()"
             ));
         }
     }
 }
+
+fn next_voice(app: &AppHandle) {
+    pick_voice(app, (current_voice() + 1) % VOICES.len());
+}
+
 const KEPT_FILES: usize = 40;
 
 struct Capture {
@@ -906,7 +921,13 @@ fn main() {
             let explain = MenuItemBuilder::with_id("explain", label).build(app)?;
             let ask_label = if cfg!(target_os = "macos") { "Just ask  ⌃⌥A" } else { "Just ask  Ctrl+Alt+A" };
             let ask = MenuItemBuilder::with_id("ask", ask_label).build(app)?;
-            let voice = MenuItemBuilder::with_id("voice", voice_label(&current_voice())).build(app)?;
+            let current = current_voice();
+            let voices = VOICES
+                .iter()
+                .enumerate()
+                .map(|(i, (name, label))| CheckMenuItemBuilder::with_id(*name, label).checked(i == current).build(app))
+                .collect::<Result<Vec<_>, _>>()?;
+            let voice = voices.iter().fold(SubmenuBuilder::new(app, voice_label(current)), |menu, item| menu.item(item)).build()?;
             let quit = MenuItemBuilder::with_id("quit", "Quit Chalktalk").build(app)?;
             let menu = MenuBuilder::new(app).item(&explain).item(&ask).item(&voice).separator().item(&quit).build()?;
             let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("Chalktalk");
@@ -917,12 +938,15 @@ fn main() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "explain" => toggle(app),
                     "ask" => toggle_mode(app, "ask"),
-                    "voice" => switch_voice(app),
                     "quit" => app.exit(0),
-                    _ => {}
+                    id => {
+                        if let Some(voice) = VOICES.iter().position(|(name, _)| *name == id) {
+                            pick_voice(app, voice);
+                        }
+                    }
                 })
                 .build(app)?;
-            app.manage(Tray { icon: tray, voice });
+            app.manage(Tray { icon: tray, voice, voices });
 
             app.handle().plugin(
                 tauri_plugin_global_shortcut::Builder::new()
@@ -931,7 +955,7 @@ fn main() {
                             return;
                         }
                         if shortcut.key == Code::KeyV {
-                            switch_voice(app);
+                            next_voice(app);
                         } else if shortcut.key == Code::KeyA {
                             toggle_mode(app, "ask");
                         } else {

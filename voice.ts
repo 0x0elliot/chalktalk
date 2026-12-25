@@ -1,6 +1,7 @@
 // Chalktalk's own voice: Phonon 31M, a small open model that runs on this computer, free and offline.
 // This is its WebAssembly build, made for web pages. Bun runs it too, so there is nothing else to install.
 //   echo "Hello there." | bun voice.ts > hello.pcm     (32-bit floats, 24,000 a second)
+import { readFileSync } from "node:fs";
 import { rename } from "node:fs/promises";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -9,8 +10,18 @@ const HUB = "https://huggingface.co/gradium";
 const MODEL = "phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f";
 const CATALOG = "phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36";
 const PARTS = ["model.q8.gguf", "tokenizer.json", "config.json"].map((name) => `${MODEL}/${name}`);
-export const VOICE = "Hadley";
+// The ones in the desktop app's menu, which is written in main.rs. The first speaks until another is picked.
+const VOICES = ["Hadley", "Easton"];
 export const RATE = 24000;
+
+// Read each time, so that a voice picked in the menu is the next one heard.
+export function chosen(): string {
+  let picked: unknown;
+  try {
+    picked = JSON.parse(readFileSync(`${homedir()}/.chalktalk/config.json`, "utf8")).voice;
+  } catch {}
+  return VOICES.find((name) => name.toLowerCase() === picked) ?? VOICES[0];
+}
 
 // Downloaded once, about 70 MB in all. Gives back where it is.
 async function kept(path: string): Promise<string> {
@@ -32,11 +43,15 @@ async function voiceFile(name: string): Promise<string> {
 }
 
 export async function download(): Promise<void> {
-  await Promise.all([...PARTS.map(kept), voiceFile(VOICE)]);
+  // One after the other, since both are looked up in the same catalog file.
+  const voices = async () => {
+    for (const name of VOICES) await voiceFile(name);
+  };
+  await Promise.all([...PARTS.map(kept), voices()]);
 }
 
 // Loading takes a fifth of a second. What comes back turns words into sound, 80 ms at a time.
-export async function speaker(name = VOICE): Promise<(words: string) => AsyncGenerator<Float32Array>> {
+export async function speaker(name = chosen()): Promise<(words: string) => AsyncGenerator<Float32Array>> {
   const { default: start, Model } = await import("phonon-tts/raw");
   const bytes = (file: string) => Bun.file(file).bytes();
   await start({ module_or_path: await bytes(fileURLToPath(import.meta.resolve("phonon-tts/wasm/phonon_tts_simd_bg.wasm"))) });
@@ -55,11 +70,15 @@ export async function speaker(name = VOICE): Promise<(words: string) => AsyncGen
 // loaded waits from the moment the hotkey is pressed; it says one thing and ends, and the next one waits.
 export class Voice {
   private waiting: Bun.Subprocess<"pipe", "pipe", "ignore"> | null = null;
+  private name = "";
   private unused: Timer | undefined;
 
   ready(): void {
-    if (!this.waiting || this.waiting.exitCode !== null) {
-      this.waiting = Bun.spawn([process.execPath, import.meta.path], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    const name = chosen();
+    if (!this.waiting || this.waiting.exitCode !== null || this.name !== name) {
+      this.waiting?.kill();
+      this.name = name;
+      this.waiting = Bun.spawn([process.execPath, import.meta.path, name], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
     }
     clearTimeout(this.unused);
     this.unused = setTimeout(() => this.waiting?.kill(), 5 * 60_000);

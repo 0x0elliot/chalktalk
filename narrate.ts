@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { RATE, speaker, VOICE } from "./voice.ts";
+import { chosen, RATE, speaker } from "./voice.ts";
 
 const KEYCHAIN_SERVICE = "elevenlabs-chalktalk";
 const ELEVEN_VOICE = "21m00Tcm4TlvDq8ikWAM";
@@ -31,9 +31,10 @@ type Config = { voice?: string; elevenlabsVoice?: string; elevenlabsModel?: stri
 const configFile = Bun.file(`${HOME}/config.json`);
 const config: Config = (await configFile.exists()) ? ((await configFile.json().catch(() => ({}))) as Config) : {};
 
-async function configuredEngine(): Promise<string> {
-  return config.voice === "elevenlabs" ? "elevenlabs" : "phonon";
-}
+const wanted = flag("engine") ?? (config.voice === "elevenlabs" ? "elevenlabs" : "phonon");
+// --voice belongs to the engine that was asked for. If the other one has to step in, it uses its own.
+const phononVoice = (wanted === "phonon" && flag("voice")) || chosen();
+const elevenVoice = (wanted === "elevenlabs" && flag("voice")) || config.elevenlabsVoice || ELEVEN_VOICE;
 
 type Cue = { on?: string; at?: number };
 type LessonStep = { say?: string; audio?: string; board?: Cue[]; board2?: Cue[]; highlight?: Cue[] };
@@ -87,7 +88,7 @@ async function withElevenLabs(): Promise<Spoken> {
     script += words;
     return at;
   });
-  const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${flag("voice") ?? config.elevenlabsVoice ?? ELEVEN_VOICE}/with-timestamps?output_format=mp3_44100_128`, {
+  const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${elevenVoice}/with-timestamps?output_format=mp3_44100_128`, {
     method: "POST",
     headers: { "xi-api-key": key, "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -132,7 +133,7 @@ function wav(samples: Float32Array): Uint8Array {
 let phonon: ReturnType<typeof speaker> | null = null;
 async function phononSound(words: string): Promise<Float32Array> {
   if (!words) return new Float32Array(0);
-  const say = await (phonon ??= speaker(flag("voice")));
+  const say = await (phonon ??= speaker(phononVoice));
   const pieces = await Array.fromAsync(say(words));
   const whole = new Float32Array(pieces.reduce((n, piece) => n + piece.length, 0));
   let at = 0;
@@ -171,7 +172,20 @@ async function withPhonon(): Promise<Spoken> {
   };
 }
 
-const wanted = flag("engine") ?? (await configuredEngine());
+// If one engine fails, the other one speaks.
+let used = wanted;
+async function record<T>(elevenlabs: () => Promise<T>, phonon: () => Promise<T>): Promise<T> {
+  const speak = () => (used === "elevenlabs" ? elevenlabs() : phonon());
+  try {
+    return await speak();
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    used = wanted === "elevenlabs" ? "phonon" : "elevenlabs";
+    process.stderr.write(`${wanted} failed (${reason}); trying ${used}\n`);
+    return speak();
+  }
+}
+
 let spoken: Spoken;
 // One clip per step, so a lesson can start playing before the later steps are recorded.
 if (flags.includes("--per-step")) {
@@ -184,17 +198,16 @@ if (flags.includes("--per-step")) {
     await Bun.write(`${dir}/${file}`, wav(sound));
     return { i, file, seconds: sound.length / RATE, at: (c) => phraseTime(says[i], sound, c) };
   };
-  const elevenClips = (): Promise<Clip[]> => {
+  const elevenClips = async (): Promise<Clip[]> => {
     const key = elevenKey();
-    if (!key) fail(`no ElevenLabs key: ${keyHelp()}`);
-    const voice = flag("voice") ?? config.elevenlabsVoice ?? ELEVEN_VOICE;
+    if (!key) throw new Error(`no ElevenLabs key: ${keyHelp()}`);
     return Promise.all(targets.map(async (i) => {
-      const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}/with-timestamps?output_format=mp3_44100_128`, {
+      const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${elevenVoice}/with-timestamps?output_format=mp3_44100_128`, {
         method: "POST",
         headers: { "xi-api-key": key, "Content-Type": "application/json" },
         body: JSON.stringify({ text: says[i], model_id: config.elevenlabsModel || ELEVEN_MODEL, voice_settings: { stability: 0.5, similarity_boost: 0.75 } }),
       });
-      if (!response.ok) fail(`ElevenLabs answered ${response.status}: ${await response.text()}`);
+      if (!response.ok) throw new Error(`ElevenLabs answered ${response.status}: ${await response.text()}`);
       const spoken = (await response.json()) as { audio_base64: string; alignment: { character_start_times_seconds: number[] } };
       const file = `step-${i + 1}.mp3`;
       await Bun.write(`${dir}/${file}`, Buffer.from(spoken.audio_base64, "base64"));
@@ -203,7 +216,7 @@ if (flags.includes("--per-step")) {
       return { i, file, seconds: at(times.length), at };
     }));
   };
-  const recorded = wanted === "elevenlabs" ? await elevenClips() : await Array.fromAsync(targets, phononClip);
+  const recorded = await record(elevenClips, () => Array.fromAsync(targets, phononClip));
   for (const { i, file, seconds, at } of recorded) {
     const step = steps[i];
     step.audio = file;
@@ -240,7 +253,7 @@ if (flags.includes("--per-step")) {
 
 // The voice only depends on the words, so a board edit must not pay for a new recording.
 const stamp = new Bun.CryptoHasher("sha1")
-  .update([wanted, flag("voice") ?? (wanted === "elevenlabs" ? config.elevenlabsVoice ?? "" : VOICE), ...says].join("\u0000"))
+  .update([wanted, flag("voice") ?? (wanted === "elevenlabs" ? config.elevenlabsVoice ?? "" : chosen()), ...says].join("\u0000"))
   .digest("hex");
 const stampFile = Bun.file(`${dir}/.narration`);
 // The timings live beside the recording, not only in lesson.json, so a lesson file that is
@@ -267,16 +280,7 @@ if (((await Bun.file(`${dir}/lesson.mp3`).exists()) || (await Bun.file(`${dir}/l
   process.stdout.write("words unchanged but the timings were lost with the old lesson file; recording again\n");
 }
 
-let used = wanted;
-try {
-  spoken = wanted === "elevenlabs" ? await withElevenLabs() : await withPhonon();
-} catch (err) {
-  const reason = err instanceof Error ? err.message : String(err);
-  used = wanted === "elevenlabs" ? "phonon" : "elevenlabs";
-  process.stderr.write(`${wanted} failed (${reason}); trying ${used}\n`);
-  spoken = used === "elevenlabs" ? await withElevenLabs() : await withPhonon();
-}
-
+spoken = await record(withElevenLabs, withPhonon);
 const missingNote = applyCues(used);
 const round = (t: number) => Math.round(t * 100) / 100;
 await Bun.write(

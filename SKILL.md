@@ -668,18 +668,19 @@ An emoji in a `text` item is a quick pictogram (🏛️ ⚔️ 🚂 📈); one o
 One-line answers always speak with Phonon. A lesson is recorded by `narrate.ts` with one of two:
 
 - **Phonon** (default): Phonon 31M, a small open model (Apache-2.0) that runs locally for free, in English
-  only. It downloads once into `~/.chalktalk/phonon` (about 65 MB). It does not report word timings, so
-  cues are placed by where their phrase falls in the step.
+  only. It has two voices to pick from, Hadley and Easton. It downloads once into `~/.chalktalk/phonon`
+  (about 65 MB). It does not report word timings, so cues are placed by where their phrase falls in the
+  step.
 - **ElevenLabs** (optional): for a voice the user has there, with exact per-character timing. Never ask for
   the key in chat. Where it comes from is the user's choice, made once by `bun <skill-dir>/setup.ts` (the
   installer runs it): the `ELEVENLABS_API_KEY` variable, the macOS Keychain, Google Cloud Secret
   Manager, or any command that prints it. Chalktalk reads it at narration time and never stores it.
 
-The choice lives in `~/.chalktalk/config.json` (`voice`, `elevenlabsVoice`, `elevenlabsKey`). The user
-switches engines on the fly with the voice hotkey (⌃⌥V on a Mac, Ctrl+Alt+V elsewhere); it applies to
-the next lesson. One run can take `--engine phonon|elevenlabs` and `--voice <name or id>`. If an engine
-fails, the script tries the other and says why; tell the user, and point them at `setup.ts` when the key is
-missing.
+The choice lives in `~/.chalktalk/config.json` (`voice`: `hadley`, `easton` or `elevenlabs`;
+`elevenlabsVoice`, `elevenlabsKey`). The user picks it in the desktop app's menu, or goes to the next one
+with the voice hotkey (⌃⌥V on a Mac, Ctrl+Alt+V elsewhere); whatever is said next uses it. One run can
+take `--engine phonon|elevenlabs` and `--voice <name or id>`. If an engine fails, the script tries the
+other and says why; tell the user, and point them at `setup.ts` when the key is missing.
 
 ## Limits
 

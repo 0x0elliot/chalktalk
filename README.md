@@ -184,13 +184,16 @@ that runs on your machine, free and offline. It downloads once into `~/.chalktal
 It speaks English only. For five minutes after you use it, it stays loaded (about 330 MB) so that the next
 answer starts at once.
 
+Pick the voice under **Voice** in Chalktalk's menu: **Hadley** or **Easton**. **⌃⌥V** on a Mac
+(**Ctrl+Alt+V** elsewhere) goes to the next one. Whatever Chalktalk says next uses it.
+
 Lessons can use **ElevenLabs** instead, for a voice you have there; it needs an API key. The installer asks
 once which one you want and where your key lives: an environment variable, the macOS Keychain, Google Cloud
 Secret Manager, or any command that prints it (1Password, Doppler, pass). Chalktalk reads the key when it
 speaks and never stores it. Change your answer any time with `bun ~/chalktalk/setup.ts`.
 
-Switch the voice for lessons on the fly with **⌃⌥V** on a Mac (**Ctrl+Alt+V** elsewhere); the next lesson
-uses it. If one fails, Chalktalk uses the other and says why.
+It is in the same menu, and short answers keep speaking with Hadley. If ElevenLabs fails, Chalktalk records
+the lesson with its own voice and says why.
 
 ## Privacy and safety
 
