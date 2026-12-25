@@ -577,6 +577,12 @@ async function serve(): Promise<void> {
   }
   // Before anyone is waiting for it to speak.
   download().catch((e) => process.stderr.write(`${e instanceof Error ? e.message : e}\n`));
+  // Started by the desktop app, which holds the other end of our stdin: when that closes, the app is gone.
+  if (rest.includes("--with-app")) {
+    for await (const _ of Bun.stdin.stream()) {
+    }
+    process.exit(0);
+  }
 }
 
 const HOTKEY = process.platform === "darwin" ? "⌃⌥C (Control+Option+C)" : "Ctrl+Alt+C";

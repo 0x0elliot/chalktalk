@@ -57,9 +57,12 @@ fallback for drawing over an image. Read the ones you need before the first less
 - `/chalktalk block <origin>` / `/chalktalk unblock <origin>`: run `bun <skill-dir>/listen.ts block|unblock
   <origin>` for a site the user named, and say what changed.
 - `/chalktalk stop`: run `listen.ts leave`, and only if no other session is listening, also
-  `listen.ts stop` and `bun <skill-dir>/desktop.ts stop`.
+  `bun <skill-dir>/desktop.ts stop` and then `listen.ts stop`. Keep that order: the Mac app brings a
+  stopped helper back.
+- "Start it when I log in" (Mac only): `bun <skill-dir>/desktop.ts login`, and `login off` undoes it.
 - After pulling changes, run `bun install` in `<skill-dir>`. If `desktop/` changed,
-  `bun <skill-dir>/desktop.ts rebuild` rebuilds and restarts the desktop app.
+  `bun <skill-dir>/desktop.ts rebuild` rebuilds and restarts the desktop app. A rebuilt app is a new app to
+  macOS, so tell the user it will ask for Accessibility and Screen Recording again.
 
 Write a hotkey the way the user's keyboard labels it: ⌃⌥C (Control+Option) on a Mac, which has no
 Alt key, and Ctrl+Alt+C on Windows and Linux. Cmd+Enter sends a note on a Mac, Ctrl+Enter elsewhere.
@@ -129,7 +132,8 @@ their own words asked for a change, make it afterwards, on purpose, not as a sid
 Speed matters: the user is waiting at the screen. No fixed waits, no polling.
 
 1. `bun <skill-dir>/listen.ts start` does this and the app (section 0). The helper it starts listens on
-   `127.0.0.1:47321` only, stops after 3 idle hours (`--hours 0` keeps it on), hands the drawing code to
+   `127.0.0.1:47321` only, stops after 3 idle hours (`--hours 0` keeps it on, and so does the Mac app,
+   which runs one of its own when there is none), hands the drawing code to
    the bookmark, holds notes, serves lessons, and tells the page whether you are listening. It only takes notes and
    serves lessons to a page that presents the install's key (`~/.chalktalk/key`, which the bookmark
    carries) or to the desktop app, and never to sites in `~/.chalktalk/blocked.json`. An old bookmark
@@ -184,9 +188,9 @@ is how far. There are no selectors and no page text, so:
   subtract `windowOffset`. `from` and `to` take rects too.
 - `waitFor` and `text` highlights do not work on screen; describe the click in `say` instead.
 - `do` works on screen with a `rect` target: the desktop app moves the pointer there and clicks, types
-  or presses the key in whatever app is underneath. On a Mac the first one asks for Accessibility
-  access; if the page says it can't click yet, tell the user to allow Chalktalk under System Settings ›
-  Privacy & Security › Accessibility.
+  or presses the key in whatever app is underneath. On a Mac that needs Accessibility access, which the
+  app asks for when it first opens; if the page says it can't click yet, tell the user to allow Chalktalk
+  under System Settings › Privacy & Security › Accessibility.
 - Everything else works unchanged. Clicks pass through to their apps except on the boards and boxes.
 
 ## 4. The lesson, and doing it on their screen

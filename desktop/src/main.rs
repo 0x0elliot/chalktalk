@@ -5,7 +5,10 @@ mod words;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::net::TcpStream;
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, Once};
 use std::thread::JoinHandle;
@@ -429,6 +432,19 @@ fn may_look() -> bool {
     true
 }
 
+/// Asks for both permissions while they are setting things up, not in the middle of a first question.
+/// Screen Recording comes last, because macOS restarts the app once that is given.
+#[cfg(target_os = "macos")]
+fn ask_for_access() {
+    let quietly = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
+    if Enigo::new(&Settings::default()).is_err() {
+        while Enigo::new(&quietly).is_err() {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    may_look();
+}
+
 // A blinking cursor is not news.
 fn alike<'a>(a: impl Iterator<Item = &'a [u8]>, b: impl Iterator<Item = &'a [u8]>) -> bool {
     let differs = |(p, q): &(&[u8], &[u8])| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 24);
@@ -635,10 +651,30 @@ fn present(app: AppHandle) {
     }
 }
 
+fn helper() -> Option<TcpStream> {
+    TcpStream::connect_timeout(&([127, 0, 0, 1], 47321).into(), Duration::from_millis(500)).ok()
+}
+
+/// The helper goes when we do: we hold the other end of its stdin, and that closes however we end.
+#[cfg(target_os = "macos")]
+fn start_helper() -> Option<Child> {
+    let mut bun = Command::new(option_env!("CHALKTALK_BUN").unwrap_or("bun"));
+    // An app that macOS opens gets a bare PATH. This one is from the shell that built us, and finds claude.
+    if let Some(path) = option_env!("CHALKTALK_PATH") {
+        bun.env("PATH", path);
+    }
+    bun.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../listen.ts"))
+        .args(["serve", "--hours", "0", "--with-app"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
 fn helper_status(query: &str) -> Option<Value> {
     use std::io::{Read, Write};
-    let addr = "127.0.0.1:47321".parse().ok()?;
-    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    let mut stream = helper()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     write!(
         stream,
@@ -676,7 +712,19 @@ fn waiting_lesson() -> Option<Option<String>> {
 // Polls from Rust rather than from the overlay's page: macOS suspends a hidden web view, so a
 // page-side poll never sees a lesson that was sent without a note.
 fn watch_for_lessons(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    let mut ours: Option<Child> = None;
     loop {
+        // Nobody opens a coding session just to have the hotkey work, so on a Mac we keep a helper running.
+        #[cfg(target_os = "macos")]
+        if helper().is_none() {
+            if let Some(mut old) = ours.take() {
+                let _ = old.kill();
+                let _ = old.wait();
+            }
+            ours = start_helper();
+            std::thread::sleep(Duration::from_secs(3));
+        }
         std::thread::sleep(Duration::from_millis(1500));
         if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
             continue;
@@ -790,7 +838,19 @@ fn follow_cursor(app: AppHandle) {
     });
 }
 
+/// Login and a double-click can both open us, and two copies would both answer the hotkey.
+fn already_open() -> bool {
+    let Ok(lock) = std::fs::File::create(config_path().with_file_name("desktop.lock")) else { return false };
+    let taken = matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+    // Ours until we end.
+    std::mem::forget(lock);
+    taken
+}
+
 fn main() {
+    if already_open() {
+        return;
+    }
     tauri::Builder::default()
         .manage(Overlay::default())
         .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, look, same, aim, give_back, rest])
@@ -814,6 +874,8 @@ fn main() {
 
             let poller = app.handle().clone();
             std::thread::spawn(move || watch_for_lessons(poller));
+            #[cfg(target_os = "macos")]
+            std::thread::spawn(ask_for_access);
 
             let label = if cfg!(target_os = "macos") { "Explain something  ⌃⌥C" } else { "Explain something  Ctrl+Alt+C" };
             let explain = MenuItemBuilder::with_id("explain", label).build(app)?;

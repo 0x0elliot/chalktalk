@@ -120,11 +120,19 @@ pass through to your apps everywhere except on its own boxes.
    `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev`.
 2. `/chalktalk listen` starts it for you. The first time it builds the app (about 5 minutes); after that
    it starts in a second. By hand: `bun ~/chalktalk/desktop.ts start` (also `stop`, `rebuild`, `status`).
-3. Press **⌃⌥C** (Control+Option+C) on a Mac, or **Ctrl+Alt+C** on Windows and Linux, anywhere. Circle,
+   On a Mac this makes a real app, `~/Applications/Chalktalk.app`, which lives in the menu bar. It keeps
+   running when you close your coding session, and quick answers work without one.
+3. On a Mac, allow it twice when macOS asks: **Accessibility**, so it can click and type for you, then
+   **Screen Recording**, so it can see what you circled. After the second one macOS offers to quit and
+   reopen Chalktalk: let it. Both are in System Settings, Privacy & Security. Elsewhere, allow screen
+   recording if your system asks.
+4. To have it start when you log in (Mac only so far), run `bun ~/chalktalk/desktop.ts login`. `login off`
+   undoes that.
+5. Press **⌃⌥C** (Control+Option+C) on a Mac, or **Ctrl+Alt+C** on Windows and Linux, anywhere. Circle,
    type or dictate, and press Cmd+Enter (Ctrl+Enter on Windows and Linux). The same hotkey or Esc closes it.
    Just want to ask something, no drawing? **⌃⌥A** (Ctrl+Alt+A) opens the question box straight away.
-4. Allow screen recording when your system asks (on a Mac: System Settings, Privacy & Security, Screen
-   Recording), so Claude can see what you circled. Restart the app after allowing it.
+
+A rebuilt app is a new app to macOS, so after `rebuild` it asks for both permissions again.
 
 On Linux with Wayland, the system blocks global hotkeys and overlays, so the app runs itself through
 XWayland.
@@ -204,7 +212,11 @@ you pick, and each answer only plays in the tab that asked.
 
 ## Troubleshooting
 
-- **"Chalktalk isn't running"**: paste `/chalktalk listen` into a Claude Code session.
+- **"Chalktalk isn't running"**: open Chalktalk from your Applications folder on a Mac, or paste
+  `/chalktalk listen` into a Claude Code session.
+- **It can't see or click on a Mac**: in System Settings, Privacy & Security, turn Chalktalk on under both
+  Accessibility and Screen Recording. If it is already on, take it off both lists with the − button, open
+  Chalktalk again and allow it when it asks.
 - **Questions always go to your session, never a quick answer**: run `claude --version` in a terminal. Quick
   answers need that command, and a desktop app rebuilt since they were added (`bun ~/chalktalk/desktop.ts
   rebuild`).
