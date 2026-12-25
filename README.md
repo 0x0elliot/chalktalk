@@ -72,8 +72,8 @@ free, open-source skill for the agent you already pay for:
 - **No subscription, no account.** MIT licensed. Nothing leaves your machine except what your own
   agent sends to its own model.
 - **Talk to it.** Apple dictation (or any dictation app) types straight into the question box.
-- **It talks back for free.** Kokoro, an open-source voice, runs locally. ElevenLabs is optional if you
-  want a more natural voice.
+- **It talks back for free.** Phonon, a small open voice model, runs on your own machine and starts
+  speaking in about a tenth of a second. ElevenLabs is optional, for a voice you already have there.
 - **Any app, not just the browser.** A Chrome bookmark for web pages and a small desktop app (Mac,
   Windows, Linux) for everything else on screen.
 
@@ -148,8 +148,8 @@ It asks before a press that can't be put back, spends money or reaches other peo
 you, and it won't type into a password box. It judges each press itself and can get one wrong: of 80 test
 buttons it should ask about, it pressed 7 without asking, all small things such as honking a car's horn. It
 needs the `claude` command, signed in; without it, every question goes to your session as before. While the
-desktop app runs, it keeps one Claude process open (about 160 MB) so that answers start at once. So far it
-has only been tried on a Mac.
+desktop app runs, it keeps one Claude process open so that answers start at once. So far it has only been
+tried on a Mac.
 
 ## Using it
 
@@ -169,17 +169,18 @@ Clicking Chalktalk on a page you asked about before offers **Replay** for recent
 
 ## Voice
 
-Quick answers use your computer's built-in voice, because it starts at once. Lessons use one of these:
+Chalktalk speaks with [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en), a small open voice model
+that runs on your machine, free and offline. It downloads once into `~/.chalktalk/phonon` (about 65 MB).
+It speaks English only. For five minutes after you use it, it stays loaded (about 330 MB) so that the next
+answer starts at once.
 
-- **Kokoro** (default): a free, open-source voice model that runs on your machine. The first answer
-  installs it into `~/.chalktalk/kokoro` (about 450 MB).
-- **ElevenLabs** (optional): more natural; needs an API key. The installer asks once which voice you
-  want and where your key lives: an environment variable, the macOS Keychain, Google Cloud Secret
-  Manager, or any command that prints it (1Password, Doppler, pass). Chalktalk reads the key when it
-  speaks and never stores it. Change your answer any time with `bun ~/chalktalk/setup.ts`.
+Lessons can use **ElevenLabs** instead, for a voice you have there; it needs an API key. The installer asks
+once which one you want and where your key lives: an environment variable, the macOS Keychain, Google Cloud
+Secret Manager, or any command that prints it (1Password, Doppler, pass). Chalktalk reads the key when it
+speaks and never stores it. Change your answer any time with `bun ~/chalktalk/setup.ts`.
 
-Switch voices on the fly with **⌃⌥V** on a Mac (**Ctrl+Alt+V** elsewhere); the next answer uses it. If
-one engine fails, Chalktalk uses the other and says why.
+Switch the voice for lessons on the fly with **⌃⌥V** on a Mac (**Ctrl+Alt+V** elsewhere); the next lesson
+uses it. If one fails, Chalktalk uses the other and says why.
 
 ## Privacy and safety
 
@@ -209,7 +210,10 @@ you pick, and each answer only plays in the tab that asked.
   rebuild`).
 - **Nothing happens after Cmd+Enter**: Chrome's "reach apps on this device" prompt was dismissed; allow
   it in the site settings (the icon left of the address bar).
-- **No sound**: click once anywhere on the page, then press Replay; browsers only play sound after a click.
+- **It shows the words but says nothing**: run `cd ~/chalktalk && bun install`, then
+  `echo Hello | bun voice.ts > /dev/null`, which says what is wrong with the voice.
+- **No sound on a web page**: click once anywhere on the page, then press Replay; browsers only play sound
+  after a click.
 
 ## License
 

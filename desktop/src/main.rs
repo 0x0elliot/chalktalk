@@ -34,11 +34,11 @@ fn read_config() -> Value {
 }
 
 fn current_voice() -> String {
-    read_config()["voice"].as_str().unwrap_or("kokoro").to_string()
+    read_config()["voice"].as_str().unwrap_or("phonon").to_string()
 }
 
 fn voice_name(voice: &str) -> &'static str {
-    if voice == "elevenlabs" { "ElevenLabs" } else { "Kokoro" }
+    if voice == "elevenlabs" { "ElevenLabs" } else { "Phonon" }
 }
 
 fn voice_label(voice: &str) -> String {
@@ -51,7 +51,7 @@ fn switch_voice(app: &AppHandle) {
     if !config.is_object() {
         config = json!({});
     }
-    let next = if config["voice"].as_str() == Some("elevenlabs") { "kokoro" } else { "elevenlabs" };
+    let next = if config["voice"].as_str() == Some("elevenlabs") { "phonon" } else { "elevenlabs" };
     config["voice"] = json!(next);
     let path = config_path();
     if let Some(dir) = path.parent() {

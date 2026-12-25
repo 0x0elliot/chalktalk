@@ -14,8 +14,8 @@ const config: Record<string, unknown> = (await saved.exists()) ? ((await saved.j
 
 process.stdout.write(`
 Chalktalk reads its answers aloud. Pick a voice:
-  1. Kokoro: free, runs on this machine (about 450 MB, downloaded on first use)
-  2. ElevenLabs: more natural, needs an API key (free plan: about 20,000 characters a month)
+  1. Phonon: free, runs on this machine (about 65 MB, downloaded once)
+  2. ElevenLabs: for a voice you have there, needs an API key (free plan: about 20,000 characters a month)
 `);
 const voice = await ask("Voice [1]: ", "1");
 
@@ -47,7 +47,7 @@ Where should Chalktalk read your ElevenLabs key from? It never stores the key it
   const voiceId = await ask("ElevenLabs voice id (Enter for the default): ");
   if (voiceId) config.elevenlabsVoice = voiceId;
 } else {
-  config.voice = "kokoro";
+  config.voice = "phonon";
 }
 
 io.close();

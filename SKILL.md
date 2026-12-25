@@ -16,9 +16,9 @@ Use its absolute path in every command, so the skill works from any folder and a
 Files: `check.ts` lints a lesson in 20 ms, `bench.ts` times the loop, `engine.js` draws (boxes, arrows, logos, thought bubbles,
 code with circled lines). `point.js` is the layer that lets the user circle something on a live page. `listen.ts` runs the local helper and the
 waiter that wakes you. `quick.ts` and `quick.js` are the fast half, which answers short questions before
-they reach you. `explain.js` plays a lesson back on their page. `narrate.ts` records the
-voice. `bookmarklet.ts` makes the bookmark. `page.html` is a full-page fallback for drawing over an
-image. Read the ones you need before the first lesson of a session.
+they reach you. `explain.js` plays a lesson back on their page. `voice.ts` is the voice, and
+`narrate.ts` records a lesson with it. `bookmarklet.ts` makes the bookmark. `page.html` is a full-page
+fallback for drawing over an image. Read the ones you need before the first lesson of a session.
 
 ## 0. Commands
 
@@ -58,8 +58,8 @@ image. Read the ones you need before the first lesson of a session.
   <origin>` for a site the user named, and say what changed.
 - `/chalktalk stop`: run `listen.ts leave`, and only if no other session is listening, also
   `listen.ts stop` and `bun <skill-dir>/desktop.ts stop`.
-- After pulling changes to `desktop/`, `bun <skill-dir>/desktop.ts rebuild` rebuilds and restarts the
-  desktop app.
+- After pulling changes, run `bun install` in `<skill-dir>`. If `desktop/` changed,
+  `bun <skill-dir>/desktop.ts rebuild` rebuilds and restarts the desktop app.
 
 Write a hotkey the way the user's keyboard labels it: ⌃⌥C (Control+Option) on a Mac, which has no
 Alt key, and Ctrl+Alt+C on Windows and Linux. Cmd+Enter sends a note on a Mac, Ctrl+Enter elsewhere.
@@ -481,8 +481,8 @@ Chrome, so a two-minute lesson takes about two minutes. Needs Chrome and ffmpeg.
 highlights are not in the video.
 
 **A missing voice is not a missing answer.** If narration fails (no key, an expired token, no network),
-still post the lesson: the page falls back to the system voice. `send` does this on its own now, so never
-abandon a lesson because the recording failed — tell the user which voice they are hearing instead.
+still post the lesson: it plays without sound, and the captions carry it. `send` does this on its own, so
+never abandon a lesson because the recording failed. Tell the user why it is silent instead.
 
 **Spend the voice deliberately.** ElevenLabs characters are a budget the user pays for. Ask what a
 recording would cost before making it — `narrate.ts <dir> --estimate` prints the characters, free. A
@@ -661,20 +661,20 @@ An emoji in a `text` item is a quick pictogram (🏛️ ⚔️ 🚂 📈); one o
 
 ## 6. The voice
 
-`narrate.ts` has two engines:
+One-line answers always speak with Phonon. A lesson is recorded by `narrate.ts` with one of two:
 
-- **Kokoro** (default): open source (Apache-2.0), runs locally for free. The first run installs it into
-  `~/.chalktalk/kokoro` (about 450 MB). It does not report word timings, so cues are placed by where
-  their phrase falls in the step.
-- **ElevenLabs** (optional): more natural, with exact per-character timing. Never ask for the key in
-  chat. Where it comes from is the user's choice, made once by `bun <skill-dir>/setup.ts` (the
+- **Phonon** (default): Phonon 31M, a small open model (Apache-2.0) that runs locally for free, in English
+  only. It downloads once into `~/.chalktalk/phonon` (about 65 MB). It does not report word timings, so
+  cues are placed by where their phrase falls in the step.
+- **ElevenLabs** (optional): for a voice the user has there, with exact per-character timing. Never ask for
+  the key in chat. Where it comes from is the user's choice, made once by `bun <skill-dir>/setup.ts` (the
   installer runs it): the `ELEVENLABS_API_KEY` variable, the macOS Keychain, Google Cloud Secret
   Manager, or any command that prints it. Chalktalk reads it at narration time and never stores it.
 
 The choice lives in `~/.chalktalk/config.json` (`voice`, `elevenlabsVoice`, `elevenlabsKey`). The user
 switches engines on the fly with the voice hotkey (⌃⌥V on a Mac, Ctrl+Alt+V elsewhere); it applies to
-the next answer. One run can take `--engine kokoro|elevenlabs` and `--voice <id>`. If an engine fails,
-the script tries the other and says why; tell the user, and point them at `setup.ts` when the key is
+the next lesson. One run can take `--engine phonon|elevenlabs` and `--voice <name or id>`. If an engine
+fails, the script tries the other and says why; tell the user, and point them at `setup.ts` when the key is
 missing.
 
 ## Limits

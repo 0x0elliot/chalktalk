@@ -4,6 +4,7 @@ import { basename, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pageKey, sameKey } from "./key.ts";
 import { Quick, type Look } from "./quick.ts";
+import { download, Voice } from "./voice.ts";
 
 const PORT = 47321;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -142,6 +143,7 @@ async function serve(): Promise<void> {
   const key = await pageKey();
   const sessions = new Map<string, Session>();
   const quick = new Quick();
+  const voice = new Voice();
   const unaddressed: string[] = [];
   const recent: Array<{ id: string; dir: string; title: string; path: string; origin: string }> = [];
   type VideoJob = { state: "rendering" | "done" | "failed"; left?: number; file?: string; error?: string };
@@ -403,7 +405,10 @@ async function serve(): Promise<void> {
         if (req.method === "GET" && SCRIPTS.has(name)) {
           const file = Bun.file(new URL(`./${name}`, import.meta.url));
           // The hotkey was just pressed, so a question is seconds away.
-          if (desktop && name === "point.js") quick.ready();
+          if (desktop && name === "point.js") {
+            quick.ready();
+            voice.ready();
+          }
           const prefix = desktop && name === "point.js" ? `window.__chalktalkKey=${JSON.stringify(key)};\n` : "";
           return new Response(prefix + (await file.text()), { headers: { ...headers, "Content-Type": "text/javascript" } });
         }
@@ -435,6 +440,7 @@ async function serve(): Promise<void> {
           if (desktop) quick.warm();
           return json({ ...report(asked, tab), quick: desktop && quick.on }, 200, headers);
         }
+        if (req.method === "POST" && pathname === "/say") return new Response(voice.say(await req.text()), { headers });
         // Only the desktop app can show it the screen and carry out what it says.
         if (req.method === "POST" && pathname === "/quick") {
           if (!desktop) return json({ error: "the desktop app only" }, 403, headers);
@@ -569,6 +575,8 @@ async function serve(): Promise<void> {
       if (Date.now() - lastActivity > idleHours * 3_600_000) process.exit(0);
     }, 60_000);
   }
+  // Before anyone is waiting for it to speak.
+  download().catch((e) => process.stderr.write(`${e instanceof Error ? e.message : e}\n`));
 }
 
 const HOTKEY = process.platform === "darwin" ? "⌃⌥C (Control+Option+C)" : "Ctrl+Alt+C";
@@ -727,8 +735,7 @@ async function send(dir: string): Promise<void> {
     { stdout: "inherit", stderr: "inherit" },
   );
   if ((await narrate.exited) !== 0) {
-    // No voice is not a reason to leave the user with nothing: drop the clip mode and let the page
-    // read it with the system voice.
+    // No voice is not a reason to leave the user with nothing: the lesson still plays, with its captions.
     const file = `${dir}/lesson.json`;
     const lesson = (await Bun.file(file).json().catch(() => null)) as Record<string, unknown> | null;
     if (lesson) {
@@ -739,7 +746,7 @@ async function send(dir: string): Promise<void> {
       }
       await Bun.write(file, JSON.stringify(lesson, null, 2));
     }
-    out("note: no voice available, so it will play with the system voice");
+    out("note: no voice available, so it will play without sound");
   }
   if (dry) {
     out("dry run: checked and narrated, nothing sent");

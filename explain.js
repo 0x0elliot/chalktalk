@@ -674,7 +674,7 @@
           const next = await (await fetch(`${BASE}/lesson${q}`)).json().catch(() => null);
           if (next && next.answer) {
             caption.textContent = next.answer.say;
-            sayAloud(next.answer.say);
+            window.Chalktalk.say(`${BASE}/say${q}`, next.answer.say);
           } else if (next) {
             await load("/explain.js");
             return window.__sketchExplain(next);
@@ -721,7 +721,7 @@
       if (audio) audio.pause();
       if (track) track.pause();
       cancelAnimationFrame(follow);
-      if (window.speechSynthesis) window.speechSynthesis.cancel();
+      window.Chalktalk.hush();
     };
 
     const clipCache = new Map();
@@ -755,11 +755,7 @@
       };
       const pending = clipFor(current);
       clipFor(current + 1);
-      if (!pending) {
-        started(0);
-        browserVoice(step, finish);
-        return;
-      }
+      if (!pending) return started(0);
       pending
         .then(
           (url) =>
@@ -774,24 +770,7 @@
               };
             }),
         )
-        .catch(() => {
-          started(0);
-          browserVoice(step, finish);
-        });
-    }
-
-    function browserVoice(step, finish) {
-      if (lesson.voice === "browser" && step.say) sayAloud(step.say, finish);
-    }
-
-    function sayAloud(text, finish) {
-      if (!window.speechSynthesis) return;
-      const u = new SpeechSynthesisUtterance(text);
-      u.rate = 0.9;
-      const v = window.Chalktalk.pickVoice && window.Chalktalk.pickVoice();
-      if (v) u.voice = v;
-      u.onend = finish;
-      window.speechSynthesis.speak(u);
+        .catch(() => started(0));
     }
 
     function drawMarks(animate) {

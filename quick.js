@@ -41,7 +41,7 @@
   // What is typed in one of these goes to somebody.
   const MESSAGE = /^(?!.*(search|find|filter)).*(message|reply|comment|post|chat|tweet)/i;
 
-  // Built-in voice and hand font: fetched now, while the person is still typing.
+  // The board engine, which speaks too, and the hand font: fetched now, while the person is still typing.
   const engine = window.Chalktalk
     ? Promise.resolve()
     : fetch(`${BASE}/engine.js`)
@@ -54,7 +54,6 @@
     font.dataset.sketchFont = "1";
     document.head.append(font);
   }
-  if (window.speechSynthesis) window.speechSynthesis.getVoices();
 
   const root = document.createElement("div");
   root.dataset.sketchUi = "1";
@@ -72,14 +71,13 @@
 
   // Each new question, ✕ and hand-over takes a new turn, which ends whatever was running.
   let turn = 0;
-  let speaking = null;
 
   function clear() {
     turn++;
     marks.innerHTML = "";
     bubble.style.display = "none";
     root.remove();
-    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    if (window.Chalktalk) window.Chalktalk.hush();
   }
 
   function close() {
@@ -88,17 +86,9 @@
   }
 
   async function speak(text) {
-    const voice = window.speechSynthesis;
-    if (!voice || !text) return;
+    const mine = turn;
     await engine.catch(() => {});
-    await new Promise((over) => {
-      // Kept in a variable because Safari forgets to say it has finished once this is out of reach.
-      speaking = new SpeechSynthesisUtterance(text);
-      const chosen = window.Chalktalk && window.Chalktalk.pickVoice();
-      if (chosen) speaking.voice = chosen;
-      speaking.onend = speaking.onerror = over;
-      voice.speak(speaking);
-    });
+    if (text && mine === turn) await window.Chalktalk.say(`${BASE}/say?${K}`, text);
   }
 
   // A hand-drawn ring: around the words when that's what the point is on, around the point when not.
@@ -204,7 +194,7 @@
   async function finish(mine, text, spot, buttons = []) {
     show(text, spot, { buttons });
     if (SCREEN) SCREEN.rest(true);
-    // Safari sometimes never says a voice has finished, so the words get a time of their own too.
+    // A page isn't always allowed to play sound, so the words get a time of their own too.
     await Promise.all([Promise.race([speak(text), sleep(4000 + text.length * 110)]), sleep(text.length * 45)]);
     await sleep(HOLD_MS);
     while (mine === turn && (SCREEN ? SCREEN.over(bubble) : bubble.matches(":hover"))) await sleep(300);
