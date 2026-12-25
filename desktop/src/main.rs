@@ -230,6 +230,8 @@ struct OnScreen {
     pid: i64,
     layer: i64,
     bounds: core_graphics::geometry::CGRect,
+    app: String,
+    title: String,
 }
 
 /// Every window on screen, front to back.
@@ -248,12 +250,15 @@ fn on_screen() -> Vec<OnScreen> {
         .filter_map(|w| {
             let w = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(*w as _) };
             let number = |key: &str| w.find(CFString::new(key)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64());
+            let words = |key: &str| w.find(CFString::new(key)).and_then(|v| v.downcast::<CFString>()).map(|s| s.to_string()).unwrap_or_default();
             let bounds = w.find(CFString::new("kCGWindowBounds"))?.downcast::<CFDictionary>()?;
             Some(OnScreen {
                 id: number("kCGWindowNumber")? as u32,
                 pid: number("kCGWindowOwnerPID")?,
                 layer: number("kCGWindowLayer")?,
                 bounds: CGRect::from_dict_representation(&bounds)?,
+                app: words("kCGWindowOwnerName"),
+                title: words("kCGWindowName"),
             })
         })
         .collect()
@@ -396,9 +401,12 @@ fn grab(monitor: &Monitor, sharp: bool) -> Option<RgbaImage> {
     let data = shot.data();
     let mut pixels = Vec::with_capacity(width * height * 4);
     for row in data.bytes().chunks_exact(stride).take(height) {
-        for bgra in row[..width * 4].chunks_exact(4) {
-            pixels.extend_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
-        }
+        pixels.extend_from_slice(&row[..width * 4]);
+    }
+    // It comes as blue, green, red.
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
     }
     RgbaImage::from_raw(width as u32, height as u32, pixels)
 }
@@ -570,6 +578,22 @@ fn aim(state: tauri::State<Overlay>, x: f64, y: f64, name: String, field: bool) 
     }))
 }
 
+/// The app, title and process of the window they are working in. This runs on every hotkey press, so it
+/// asks macOS for the windows once.
+#[cfg(target_os = "macos")]
+fn frontmost_window() -> (String, String, u32) {
+    let front = front_app().map(i64::from);
+    let mut windows = on_screen();
+    windows.retain(|w| w.pid != std::process::id() as i64);
+    let theirs = |w: &OnScreen| Some(w.pid) == front;
+    // System panels such as Notification Centre are always on top, and nobody works in them.
+    let normal = |w: &OnScreen| w.layer == 0;
+    let first = |fits: &dyn Fn(&OnScreen) -> bool| windows.iter().find(|w| fits(w));
+    let pick = first(&|w| theirs(w) && normal(w)).or_else(|| first(&theirs)).or_else(|| first(&normal));
+    pick.map(|w| (w.app.clone(), w.title.clone(), w.pid as u32)).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn frontmost_window() -> (String, String, u32) {
     let ours = std::process::id();
     let windows = xcap::Window::all().unwrap_or_default();
@@ -577,13 +601,6 @@ fn frontmost_window() -> (String, String, u32) {
         .iter()
         .filter(|w| w.pid().map(|p| p != ours).unwrap_or(true) && !w.is_minimized().unwrap_or(false) && w.width().unwrap_or(0) > 0)
         .collect();
-    // System panels such as Notification Centre are always on top, and nobody works in them.
-    #[cfg(target_os = "macos")]
-    let top = {
-        let on_top = on_screen().iter().find(|w| w.layer == 0 && w.pid != ours as i64).map(|w| w.id);
-        candidates.iter().find(|w| w.id().ok() == on_top)
-    };
-    #[cfg(not(target_os = "macos"))]
     let top = candidates.iter().min_by_key(|w| w.z().unwrap_or(i32::MAX));
     let pick = candidates.iter().find(|w| w.is_focused().unwrap_or(false)).or(top);
     match pick {
