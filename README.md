@@ -144,10 +144,12 @@ You don't pick a mode; it goes by what you say. On a longer job, each click and 
 a second or two. Stop it with ✕ or the hotkey. Once an answer is up, the hotkey asks the next question. If a
 session is listening, an answer also has a **More from** button that passes the same question on.
 
-It asks before anything that can't be taken back or that reaches another person, it leaves paying to you,
-and it won't type into a password box. It needs the `claude` command, signed in; without it, every
-question goes to your session as before. While the desktop app runs, it keeps one Claude process open
-(about 160 MB) so that answers start at once. So far it has only been tried on a Mac.
+It asks before a press that can't be put back, spends money or reaches other people, it leaves paying to
+you, and it won't type into a password box. It judges each press itself and can get one wrong: of 80 test
+buttons it should ask about, it pressed 7 without asking, all small things such as honking a car's horn. It
+needs the `claude` command, signed in; without it, every question goes to your session as before. While the
+desktop app runs, it keeps one Claude process open (about 160 MB) so that answers start at once. So far it
+has only been tried on a Mac.
 
 ## Using it
 

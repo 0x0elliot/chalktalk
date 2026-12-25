@@ -81,11 +81,7 @@
       }
       sessions = (s.sessions || []).filter((x) => x.state !== "away");
       quick = Boolean(SCREEN && SCREEN.look && s.quick);
-      if (quick) {
-        fetch("http://127.0.0.1:47321/quick.js")
-          .then((r) => r.text())
-          .then((code) => (0, eval)(code));
-      }
+      if (quick) (0, eval)(await (await fetch("http://127.0.0.1:47321/quick.js")).text());
       if (!sessions.length && !quick) {
         const box = document.createElement("div");
         box.style.cssText =
@@ -477,12 +473,16 @@
       settle("done");
       svg.style.transition = "opacity 1.2s ease .6s";
       svg.style.opacity = "0";
-      if (!quick || !window.__chalktalkQuick) return hand();
-      window.__chalktalkQuick.answer({
-        ask: state.note || "What is this?",
-        circled: state.bbox,
-        agent: () => (sessions.length ? who() : ""),
-        handOver: hand,
+      if (!SCREEN) return hand();
+      // Sent before the helper has said who is there, a quick question must wait, not go to the session.
+      started.then(() => {
+        if (!quick || !window.__chalktalkQuick) return hand();
+        window.__chalktalkQuick.answer({
+          ask: state.note || "What is this?",
+          circled: state.bbox,
+          agent: () => (sessions.length ? who() : ""),
+          handOver: hand,
+        });
       });
     };
     // To the session, with the screenshot and what the quick half already said or did.

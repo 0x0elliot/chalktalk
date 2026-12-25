@@ -12,12 +12,33 @@
   const HOLD_MS = 3000;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // The model is told to ask before anything that can't be taken back. This is the second lock, and it
-  // reads the words really on the button, not only what the model calls it.
-  const LASTING = /^(send|post|publish|submit|delete|remove|erase|discard|empty|reset|replace|overwrite|uninstall|share|invite|call|book|subscribe|unsubscribe|upgrade|renew|merge|deploy|transfer|approve|sign out|log out|shut down|restart|cancel (my |the |your )?(subscription|plan|order|booking|membership|account))\b/i;
-  const PAYING = /^(pay|buy|purchase|place (your |the )?order|order now|donate)\b/i;
+  // The model says with every press whether it's final, and they are asked first if it is. It misjudges
+  // some, so this is the second lock. It reads the words really on the button, not only what the model
+  // calls it, and "Yes, delete it" is the same press as "Delete".
+  const plain = (words) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const starts = (...words) => new RegExp(`^((yes|ok|i understand|permanently|force|schedule|confirm|and) )*(${words.join("|")})\\b`);
+  const IT = "(my |your |the |this |a |an )?";
+  const PAYING = starts(
+    "(pay|buy|purchase|donate)\\b(?! (history|orders?|and benefits))",
+    `(place|complete|finish|submit|make|send|confirm) ${IT}(order|purchase|payment)`,
+    `start ${IT}(subscription|membership)`,
+    "order now", "add (funds|money|credits?)", "top up",
+  );
+  const LASTING = starts(
+    // Other people get it or see it.
+    "send", "post", "tweet", "publish", "submit", "share", "invite", "call", "connect", "announce", "notify", "go live", `(set|make) ${IT}(as )?public`, "push", "merge", "deploy", "approve", "decline", "reject",
+    "accept(?! (all|cookies|necessary|essential))", "close with comment", `request ${IT}(review|changes|access)`, "apply (now|for|to)",
+    `(create|open|file) ${IT}(pull request|issue|ticket|account)`, `add ${IT}(member|people|person|user|guest|collaborator|teammate|participant|attendee)s?`,
+    // It's gone, or hard to get back.
+    "delete", "remove", "erase", "discard", "don ?t save", "empty", "reset", "replace", "overwrite", "uninstall", "destroy", "terminate", "revoke", "regenerate", "revert", "roll ?back", "wipe", "purge", "deactivate", "suspend", "unpublish", "unlock", "disarm",
+    `move to ${IT}(trash|bin)`, "clear (all|everything|history|data|cache|cookies|browsing|chat|conversation)",
+    `(close|end|cancel) ${IT}(account|subscription|membership|plan|trial|order|booking|meeting|call)`, `leave ${IT}(team|group|workspace|organi[sz]ation|channel|server|community|project)`,
+    // It commits them to something.
+    "book", "reserve", "subscribe", "unsubscribe", "upgrade", "renew", `start ${IT}(free )?trial`, "transfer", "withdraw", "sell", "refund", "agree", "i agree", "allow", "always allow", "authori[sz]e",
+    "sign ?out", "log ?out", "shut ?down", "restart", "yes", "confirm",
+  );
   const SAVING = /^save( changes| settings| draft)?$/i;
-  // Enter in one of these sends what was typed.
+  // What is typed in one of these goes to somebody.
   const MESSAGE = /^(?!.*(search|find|filter)).*(message|reply|comment|post|chat|tweet)/i;
 
   // Built-in voice and hand font: fetched now, while the person is still typing.
@@ -271,7 +292,10 @@
 
         const typing = move.move === "type" || move.move === "replace";
         const pressing = move.move === "click" || move.move === "doubleclick";
-        const at = move.x == null ? null : await SCREEN.aim(move.x, move.y, name, typing);
+        // The model often calls a document by its file's name. That is written in the title bar, which is no
+        // reason to move the click there.
+        const title = `${plain(seen.window || "")} `.startsWith(`${plain(name)} `);
+        const at = move.x == null ? null : await SCREEN.aim(move.x, move.y, title ? "" : name, typing);
         if (!going()) return;
         if (move.x != null && !at) {
           if (lost++) return finish(mine, `I can't find "${name}" on the screen.`, null, ask());
@@ -291,7 +315,7 @@
           return q.handOver(told);
         }
 
-        const really = [at ? at.says : "", name];
+        const really = [at ? at.says : "", name].map(plain);
         if (pressing && really.some((words) => PAYING.test(words))) {
           return finish(mine, "That one spends money, so it's yours to press.", ring(at));
         }
@@ -303,10 +327,11 @@
         last = same;
 
         if (at) spot = ring(at);
-        const sends = move.move === "key" && move.key === "Enter" && MESSAGE.test(field);
+        // After typing in a message box, Enter sends it and so does the next button, which is often only an icon.
+        const sends = MESSAGE.test(field) && (pressing || (move.move === "key" && move.key === "Enter"));
         const lasting = pressing && really.some((words) => LASTING.test(words));
         if ((move.confirm || lasting || sends) && !SAVING.test(name)) {
-          const question = move.say.includes("?") ? move.say : `${move.say} ${sends ? "Send it?" : name ? `Press "${name}"?` : "Go ahead?"}`.trim();
+          const question = move.say.includes("?") ? move.say : `${move.say} ${name ? `Press "${name}"?` : sends ? "Send it?" : "Go ahead?"}`.trim();
           speak(question);
           const yes = await new Promise((choose) => {
             show(question, spot, { buttons: [button("Do it", true, () => choose(true)), button("I'll do it", false, () => choose(false))] });
@@ -315,6 +340,7 @@
           if (!yes) return close();
           await SCREEN.giveBack();
           if (at && (await moved("yes", at, "They said yes, but the screen changed before it was done."))) continue;
+          field = "";
           show(`${name || "On it"}…`, spot, { busy: true });
         } else {
           show(first && move.say ? move.say : typing ? `Typing in "${name}"` : move.move === "scroll" ? `Scrolling ${move.up ? "up" : "down"}` : name || `Pressing ${move.key}`, spot, { busy: true });
