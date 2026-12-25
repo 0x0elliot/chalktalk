@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+mod words;
+
+use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -95,7 +98,23 @@ struct Capture {
 struct Overlay {
     showing: AtomicBool,
     acting: AtomicBool,
+    // An answer is up and nothing is running, so the hotkey asks again instead of closing.
+    resting: AtomicBool,
+    // The app that was in front when the hotkey was pressed.
+    front: AtomicU32,
     capture: Mutex<Option<Capture>>,
+    looked: Mutex<Option<Looked>>,
+}
+
+// The last picture the quick model was shown, and the words being read off it meanwhile.
+struct Looked {
+    picture: RgbaImage,
+    reading: Option<JoinHandle<Vec<words::Line>>>,
+    lines: Vec<words::Line>,
+    // How far the picture was shrunk for the model, and how many of its pixels make a point.
+    fit: f64,
+    scale: f64,
+    offset: (f64, f64),
 }
 
 #[derive(Deserialize)]
@@ -112,6 +131,10 @@ struct Act {
     y: Option<f64>,
     text: Option<String>,
     key: Option<String>,
+    // Two opens a file, three selects what a field holds.
+    clicks: Option<u32>,
+    // Lines to scroll, down when positive.
+    scroll: Option<i32>,
 }
 
 fn key_for(name: &str) -> Option<Key> {
@@ -129,17 +152,18 @@ fn key_for(name: &str) -> Option<Key> {
     })
 }
 
-// Click, type or press a key for the user, at a point given in overlay points. The overlay lets
-// clicks through first, so the app under it gets them. On a Mac this needs Accessibility access;
-// the first call asks for it and fails until it is given.
+// Click, type, scroll or press a key for the user, at a point given in overlay points. The overlay
+// lets clicks through first, so the app under it gets them. On a Mac this needs Accessibility access;
+// the first call asks for it and answers false until it is given. Typing into a password box is refused.
 #[tauri::command(async)]
-fn act(app: AppHandle, act: Act) -> bool {
-    let Some(window) = overlay(&app) else { return false };
+fn act(app: AppHandle, act: Act) -> Result<bool, String> {
+    let Some(window) = overlay(&app) else { return Ok(false) };
     let state = app.state::<Overlay>();
-    let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return false };
+    let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return Ok(false) };
     state.acting.store(true, Ordering::SeqCst);
     let _ = window.set_ignore_cursor_events(true);
     std::thread::sleep(Duration::from_millis(40));
+    let types = act.text.is_some() || act.key.is_some();
     let mut ok = true;
     if let (Some(x), Some(y)) = (act.x, act.y) {
         let origin = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
@@ -155,48 +179,103 @@ fn act(app: AppHandle, act: Act) -> bool {
         #[cfg(target_os = "macos")]
         activate_app_at(gx, gy);
         ok &= enigo.move_mouse(gx.round() as i32, gy.round() as i32, Coordinate::Abs).is_ok();
-        std::thread::sleep(Duration::from_millis(60));
-        ok &= enigo.button(Button::Left, Direction::Click).is_ok();
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(40));
+        if let Some(lines) = act.scroll {
+            ok &= enigo.scroll(lines, Axis::Vertical).is_ok();
+        } else {
+            for _ in 0..act.clicks.unwrap_or(1) {
+                ok &= enigo.button(Button::Left, Direction::Click).is_ok();
+            }
+        }
+        // The field needs a moment to take the keyboard. A plain click has nothing to wait for.
+        if types {
+            std::thread::sleep(Duration::from_millis(120));
+        }
     }
-    if let Some(text) = act.text.as_deref() {
-        ok &= enigo.text(text).is_ok();
+    let secret = act.text.is_some() && password_box();
+    if !secret {
+        if let Some(text) = act.text.as_deref() {
+            ok &= enigo.text(text).is_ok();
+        }
+        if let Some(key) = act.key.as_deref().and_then(key_for) {
+            ok &= enigo.key(key, Direction::Click).is_ok();
+        }
     }
-    if let Some(key) = act.key.as_deref().and_then(key_for) {
-        ok &= enigo.key(key, Direction::Click).is_ok();
-    }
-    std::thread::sleep(Duration::from_millis(60));
+    std::thread::sleep(Duration::from_millis(40));
     state.acting.store(false, Ordering::SeqCst);
-    ok
+    if secret { Err("password".into()) } else { Ok(ok) }
+}
+
+/// macOS turns on secure input while a password box has the keyboard, in any app.
+#[cfg(target_os = "macos")]
+fn password_box() -> bool {
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        fn IsSecureEventInputEnabled() -> u8;
+    }
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn password_box() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+struct OnScreen {
+    id: u32,
+    pid: i64,
+    layer: i64,
+    bounds: core_graphics::geometry::CGRect,
+}
+
+/// Every window on screen, front to back.
+#[cfg(target_os = "macos")]
+fn on_screen() -> Vec<OnScreen> {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use core_graphics::geometry::CGRect;
+    use core_graphics::window::{copy_window_info, kCGNullWindowID, kCGWindowListOptionOnScreenOnly};
+
+    let Some(windows) = copy_window_info(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) else { return Vec::new() };
+    windows
+        .iter()
+        .filter_map(|w| {
+            let w = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(*w as _) };
+            let number = |key: &str| w.find(CFString::new(key)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64());
+            let bounds = w.find(CFString::new("kCGWindowBounds"))?.downcast::<CFDictionary>()?;
+            Some(OnScreen {
+                id: number("kCGWindowNumber")? as u32,
+                pid: number("kCGWindowOwnerPID")?,
+                layer: number("kCGWindowLayer")?,
+                bounds: CGRect::from_dict_representation(&bounds)?,
+            })
+        })
+        .collect()
 }
 
 /// Activates the app that owns the topmost ordinary window at a global point (in points),
 /// skipping Chalktalk's own windows, and waits briefly for it to come forward.
 #[cfg(target_os = "macos")]
 fn activate_app_at(x: f64, y: f64) {
-    use core_foundation::base::{CFType, TCFType};
-    use core_foundation::dictionary::CFDictionary;
-    use core_foundation::number::CFNumber;
-    use core_foundation::string::CFString;
-    use core_graphics::geometry::CGRect;
-    use core_graphics::window::{copy_window_info, kCGNullWindowID, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly};
+    let me = std::process::id() as i64;
+    let owner = on_screen().into_iter().find(|w| {
+        let r = w.bounds;
+        w.pid != me && w.layer == 0 && x >= r.origin.x && y >= r.origin.y && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height
+    });
+    if let Some(w) = owner {
+        activate(w.pid as i32);
+    }
+}
+
+/// Brings an app forward and waits briefly until it is.
+#[cfg(target_os = "macos")]
+fn activate(pid: i32) {
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 
-    let Some(windows) = copy_window_info(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID) else { return };
-    let me = std::process::id() as i64;
-    let number = |d: &CFDictionary<CFString, CFType>, key: &str| d.find(CFString::new(key)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64());
-    let pid = windows.iter().find_map(|w| {
-        let w = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(*w as _) };
-        let pid = number(&w, "kCGWindowOwnerPID")?;
-        if pid == me || number(&w, "kCGWindowLayer")? != 0 {
-            return None;
-        }
-        let bounds = w.find(CFString::new("kCGWindowBounds"))?.downcast::<CFDictionary>()?;
-        let r = CGRect::from_dict_representation(&bounds)?;
-        let inside = x >= r.origin.x && y >= r.origin.y && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height;
-        inside.then_some(pid)
-    });
-    let Some(app) = pid.and_then(|pid| NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)) else { return };
+    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return };
     if app.isActive() {
         return;
     }
@@ -209,6 +288,21 @@ fn activate_app_at(x: f64, y: f64) {
         }
     }
     std::thread::sleep(Duration::from_millis(80));
+}
+
+/// Hands the keyboard back to the app the user was in, once their question is asked.
+#[tauri::command(async)]
+fn give_back(state: tauri::State<Overlay>) {
+    let _pid = state.front.load(Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    if _pid != 0 {
+        activate(_pid as i32);
+    }
+}
+
+#[tauri::command]
+fn rest(state: tauri::State<Overlay>, resting: bool) {
+    state.resting.store(resting, Ordering::SeqCst);
 }
 
 fn screens_dir() -> PathBuf {
@@ -233,6 +327,7 @@ fn monitor_under(window: &WebviewWindow, cursor: PhysicalPosition<f64>) -> Optio
         .or_else(|| window.primary_monitor().ok().flatten())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn grab_screen(monitor: &Monitor) -> Option<RgbaImage> {
     let p = monitor.position();
     let scale = monitor.scale_factor();
@@ -245,7 +340,122 @@ fn grab_screen(monitor: &Monitor) -> Option<RgbaImage> {
     chosen.capture_image().ok()
 }
 
-fn frontmost_window() -> (String, String) {
+/// The screen without Chalktalk's own drawings: at full sharpness, or one pixel per point.
+#[cfg(target_os = "macos")]
+fn grab(monitor: &Monitor, sharp: bool) -> Option<RgbaImage> {
+    use core_foundation::array::CFArray;
+    use core_graphics::display::CGDisplay;
+    use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+    use core_graphics::window::{kCGWindowImageBestResolution, kCGWindowImageNominalResolution};
+    use std::ffi::c_void;
+
+    let scale = monitor.scale_factor();
+    let (p, s) = (monitor.position(), monitor.size());
+    let bounds = CGRect::new(&CGPoint::new(p.x as f64 / scale, p.y as f64 / scale), &CGSize::new(s.width as f64 / scale, s.height as f64 / scale));
+    let me = std::process::id() as i64;
+    let ids: Vec<*const c_void> = on_screen().iter().filter(|w| w.pid != me).map(|w| w.id as usize as *const c_void).collect();
+    let option = if sharp { kCGWindowImageBestResolution } else { kCGWindowImageNominalResolution };
+    let shot = CGDisplay::screenshot_from_windows(bounds, CFArray::from_copyable(&ids).into_untyped(), option)?;
+    let (width, height, stride) = (shot.width(), shot.height(), shot.bytes_per_row());
+    let data = shot.data();
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for row in data.bytes().chunks_exact(stride).take(height) {
+        for bgra in row[..width * 4].chunks_exact(4) {
+            pixels.extend_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
+        }
+    }
+    RgbaImage::from_raw(width as u32, height as u32, pixels)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn grab(monitor: &Monitor, sharp: bool) -> Option<RgbaImage> {
+    let image = grab_screen(monitor)?;
+    if sharp {
+        return Some(image);
+    }
+    let scale = monitor.scale_factor();
+    Some(imageops::thumbnail(&image, (image.width() as f64 / scale) as u32, (image.height() as f64 / scale) as u32))
+}
+
+// The menu bar's clock and a blinking cursor are not news.
+fn same_picture(a: &RgbaImage, b: &RgbaImage) -> bool {
+    if a.dimensions() != b.dimensions() {
+        return false;
+    }
+    let skip = a.width() as usize * 4 * 30;
+    let differs = |(p, q): &(&[u8], &[u8])| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 24);
+    a.as_raw()[skip..].chunks_exact(4).zip(b.as_raw()[skip..].chunks_exact(4)).filter(differs).take(81).count() <= 80
+}
+
+/// What the quick model sees: the screen now, one pixel per point where that fits what the model
+/// reads without shrinking it. `after` waits for the last click to show and the screen to go still.
+#[tauri::command(async)]
+fn look(app: AppHandle, after: bool) -> Option<Value> {
+    use base64::Engine;
+
+    let window = overlay(&app)?;
+    let monitor = window.current_monitor().ok().flatten()?;
+    let state = app.state::<Overlay>();
+    let before = state.looked.lock().unwrap().take().map(|l| l.picture);
+    let mut picture = grab(&monitor, false)?;
+    let mut changed = true;
+    if let (true, Some(before)) = (after, before) {
+        let start = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(60));
+            let next = grab(&monitor, false)?;
+            let still = same_picture(&picture, &next);
+            changed = !same_picture(&before, &next);
+            picture = next;
+            let waited = start.elapsed();
+            if (still && (changed || waited > Duration::from_millis(900))) || waited > Duration::from_millis(2500) {
+                break;
+            }
+        }
+    }
+    let (w, h) = picture.dimensions();
+    // 2,576 pixels on the long side and 4,784 patches of 28 pixels is what Haiku 5.5 sees at full size.
+    let patches = |k: f64| ((w as f64 * k / 28.0).ceil() * (h as f64 * k / 28.0).ceil()) as u32;
+    let mut fit = (2576.0 / w.max(h) as f64).min(1.0);
+    while patches(fit) > 4784 {
+        fit *= 0.98;
+    }
+    let small = (fit < 1.0).then(|| imageops::thumbnail(&picture, (w as f64 * fit) as u32, (h as f64 * fit) as u32));
+    let rgb = image::DynamicImage::ImageRgba8(small.unwrap_or_else(|| picture.clone())).to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&rgb).ok()?;
+    let scale = monitor.scale_factor();
+    let origin = window.outer_position().ok()?;
+    let text = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+    *state.looked.lock().unwrap() = Some(Looked {
+        reading: Some(std::thread::spawn(move || words::read(&jpeg, w as f64, h as f64))),
+        lines: Vec::new(),
+        picture,
+        fit,
+        scale: w as f64 / (monitor.size().width as f64 / scale),
+        offset: ((origin.x - monitor.position().x) as f64 / scale, (origin.y - monitor.position().y) as f64 / scale),
+    });
+    Some(json!({ "image": text, "changed": changed }))
+}
+
+/// Turns the model's place on the picture into a place on the overlay, checked against the words that
+/// are really there. Answers null when the place makes no sense and the name is nowhere on screen.
+#[tauri::command(async)]
+fn aim(state: tauri::State<Overlay>, x: f64, y: f64, name: String, field: bool) -> Option<Value> {
+    let mut guard = state.looked.lock().unwrap();
+    let looked = guard.as_mut()?;
+    if let Some(reading) = looked.reading.take() {
+        looked.lines = reading.join().unwrap_or_default();
+    }
+    let (x, y) = words::settle(&looked.lines, &looked.picture, x / looked.fit, y / looked.fit, &name, field)?;
+    Some(json!({
+        "x": x / looked.scale - looked.offset.0,
+        "y": y / looked.scale - looked.offset.1,
+        "says": words::under(&looked.lines, x, y),
+    }))
+}
+
+fn frontmost_window() -> (String, String, u32) {
     let ours = std::process::id();
     let windows = xcap::Window::all().unwrap_or_default();
     let candidates: Vec<&xcap::Window> = windows
@@ -257,8 +467,8 @@ fn frontmost_window() -> (String, String) {
         .find(|w| w.is_focused().unwrap_or(false))
         .or_else(|| candidates.iter().min_by_key(|w| w.z().unwrap_or(i32::MAX)));
     match pick {
-        Some(w) => (w.app_name().unwrap_or_default(), w.title().unwrap_or_default()),
-        None => (String::new(), String::new()),
+        Some(w) => (w.app_name().unwrap_or_default(), w.title().unwrap_or_default(), w.pid().unwrap_or(0)),
+        None => (String::new(), String::new(), 0),
     }
 }
 
@@ -267,8 +477,10 @@ fn show(app: &AppHandle, mode: &str) {
     let state = app.state::<Overlay>();
     let cursor = window.cursor_position().unwrap_or(PhysicalPosition::new(0.0, 0.0));
     let Some(monitor) = monitor_under(&window, cursor) else { return };
-    let (app_name, window_title) = frontmost_window();
-    let image = grab_screen(&monitor);
+    let (app_name, window_title, pid) = frontmost_window();
+    state.front.store(pid, Ordering::SeqCst);
+    state.resting.store(false, Ordering::SeqCst);
+    let image = grab(&monitor, true);
     let scale = monitor.scale_factor();
     *state.capture.lock().unwrap() = Some(Capture {
         image,
@@ -373,7 +585,8 @@ fn toggle(app: &AppHandle) {
 }
 
 fn toggle_mode(app: &AppHandle, mode: &str) {
-    if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
+    let state = app.state::<Overlay>();
+    if state.showing.load(Ordering::SeqCst) && !state.resting.load(Ordering::SeqCst) {
         hide(app);
     } else {
         show(app, mode);
@@ -467,7 +680,7 @@ fn follow_cursor(app: AppHandle) {
 fn main() {
     tauri::Builder::default()
         .manage(Overlay::default())
-        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act])
+        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, look, aim, give_back, rest])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
