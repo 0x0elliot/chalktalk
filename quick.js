@@ -264,7 +264,7 @@
     let spot = null;
     let did = "";
     let acted = false;
-    let last = "";
+    let last = { what: "", at: null };
     let lost = 0;
     let field = "";
     let line = null;
@@ -296,9 +296,11 @@
           h: Math.round(q.circled.h * seen.scale),
         };
         const still = acted && !seen.changed;
+        // A small switch is easily missed by a hair.
+        const nothing = ` Nothing you can see changed.${last.at ? " If that was a little beside it, the same move again, in its middle." : ""}`;
         const move = await think(
           did
-            ? { image: seen.image, did: still ? `${did} Nothing you can see changed.` : did, heard: hands ? hands.words() : "" }
+            ? { image: seen.image, did: still ? did + nothing : did, heard: hands ? hands.words() : "" }
             : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown },
         );
         if (!going()) return;
@@ -371,12 +373,12 @@
         if (pressing && really.some((words) => PAYING.test(words))) {
           return finish(mine, "That one spends money, so it's yours to press.", ring(at));
         }
-        const same = JSON.stringify([move.move, name, move.text, move.key, at && Math.round(at.x / 6), at && Math.round(at.y / 6)]);
-        if (still && same === last) {
+        const what = JSON.stringify([move.move, name, move.text, move.key]);
+        if (still && what === last.what && (!at || !last.at || Math.hypot(at.x - last.at.x, at.y - last.at.y) < 8)) {
           const stuck = move.move === "scroll" ? "That's as far as it scrolls, and I didn't find it." : `I tried ${name ? `"${name}"` : "that"} and nothing changed, so I stopped.`;
           return finish(mine, stuck, spot, ask());
         }
-        last = same;
+        last = { what, at };
 
         if (at) spot = ring(at);
         // After typing in a message box, Enter sends it and so does the next button, which is often only an icon.
