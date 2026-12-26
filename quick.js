@@ -71,9 +71,17 @@
 
   // Each new question, ✕ and hand-over takes a new turn, which ends whatever was running.
   let turn = 0;
+  // What is running: { told: what was said and done for it, judging: whether it's still unclear if it was meant for us }
+  let work = null;
 
   function clear() {
     turn++;
+    work = null;
+    if (window.__chalktalkHands) window.__chalktalkHands.ask(null);
+    wipe();
+  }
+
+  function wipe() {
     marks.innerHTML = "";
     bubble.style.display = "none";
     root.remove();
@@ -85,10 +93,18 @@
     if (SCREEN) SCREEN.done();
   }
 
+  // The last few things said, and when. The microphone may hear them too.
+  const said = [];
+
   async function speak(text) {
     const mine = turn;
     await engine.catch(() => {});
-    if (text && mine === turn) await window.Chalktalk.say(`${BASE}/say?${K}`, text);
+    if (!text || mine !== turn) return;
+    const line = { text, from: performance.now(), to: Infinity };
+    said.push(line);
+    said.splice(0, said.length - 3);
+    await window.Chalktalk.say(`${BASE}/say?${K}`, text);
+    line.to = performance.now();
   }
 
   // A hand-drawn ring: around the words when that's what the point is on, around the point when not.
@@ -192,6 +208,7 @@
   // The last thing said stays up while it's spoken and a little after, or for as long as the pointer
   // is on it. The hotkey asks again meanwhile.
   async function finish(mine, text, spot, buttons = []) {
+    work = null;
     show(text, spot, { buttons });
     if (SCREEN) SCREEN.rest(true);
     // A page isn't always allowed to play sound, so the words get a time of their own too.
@@ -213,20 +230,36 @@
     return move;
   }
 
+  // It wasn't for us, so nothing changes. If an answer from before is still up, it gets its time again.
+  async function leave(mine) {
+    work = null;
+    window.__chalktalkHands?.left();
+    if (window.__chalktalkWaiting) return;
+    if (root.isConnected) await sleep(HOLD_MS);
+    if (mine === turn) close();
+  }
+
   // q: { ask, circled, agent() -> the listening session's model or "", handOver(what was already said and done) }
+  // Hands-free also { spoken: no box was open, overheard: it may not be for us, so nothing shows until that's clear,
+  // before: what was heard just before, grown: it's the last question again, now that their sentence is longer }
   async function answer(q) {
-    clear();
+    const hands = window.__chalktalkHands;
+    if (q.overheard) turn++;
+    else clear();
     const mine = turn;
     const going = () => mine === turn;
     const told = [];
+    const doing = (work = { told, judging: Boolean(q.overheard) });
     const over = () => {
       clear();
       q.handOver(told);
     };
     const ask = () => (q.agent() ? [button(`Ask ${q.agent()}`, false, over)] : []);
     const more = () => (q.agent() ? [button(`More from ${q.agent()}`, false, over)] : []);
-    show(q.ask, null, { busy: true });
-    SCREEN.rest(false);
+    if (!doing.judging) {
+      show(q.ask, null, { busy: true });
+      SCREEN.rest(false);
+    }
 
     let spot = null;
     let did = "";
@@ -237,6 +270,11 @@
     let line = null;
     let entered = false;
     let first = true;
+    // Hands-free: whether this step already waited for what they said meanwhile, whether the model just took it all
+    // for talk among others, and where the pointer was left.
+    let listened = false;
+    let ignored = false;
+    let left = null;
     // The model judges a picture from a second ago. If the screen has moved on since, it looks again: once
     // a step before it clicks somewhere, once after they say yes, and once before it says it's done.
     const looked = new Set();
@@ -247,7 +285,7 @@
       return true;
     };
     try {
-      await SCREEN.giveBack();
+      await (q.spoken ? SCREEN.attend(doing.judging) : SCREEN.giveBack());
       for (;;) {
         const seen = await SCREEN.look(acted);
         if (!going()) return;
@@ -259,9 +297,32 @@
         };
         const still = acted && !seen.changed;
         const move = await think(
-          did ? { image: seen.image, did: still ? `${did} Nothing you can see changed.` : did } : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window },
+          did
+            ? { image: seen.image, did: still ? `${did} Nothing you can see changed.` : did, heard: hands ? hands.words() : "" }
+            : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown },
         );
         if (!going()) return;
+        if (hands) {
+          // Nothing is done while they talk. What they say can change it all, so the model looks again, but only once
+          // before each step, or a room full of voices would keep it from ever getting there.
+          const more = await hands.quiet();
+          if (!going()) return;
+          if (move.move === "ignore" && !more && (doing.judging || ignored)) return leave(mine);
+          ignored = move.move === "ignore";
+          if (ignored || (more && !listened)) {
+            [did, acted, listened] = [ignored ? "That was for somebody else." : "That move wasn't made, because they were talking.", false, true];
+            continue;
+          }
+          const pointer = SCREEN.pointer();
+          if (left && Math.hypot(pointer.x - left.x, pointer.y - left.y) > 12) return finish(mine, "You took over, so I stopped.", null);
+          if (doing.judging) {
+            doing.judging = false;
+            if (window.__chalktalkWaiting) window.__chalktalkWaiting();
+            window.__chalktalkWaiting = null;
+            wipe();
+            SCREEN.rest(false);
+          }
+        }
         const name = move.name || "";
         const say = move.say || name;
 
@@ -302,6 +363,7 @@
           if (move.move === "show") return finish(mine, say, spot, more());
           show(say, spot, { busy: Boolean(q.agent()) });
           speak(say);
+          work = null;
           return q.handOver(told);
         }
 
@@ -325,9 +387,17 @@
           speak(question);
           const yes = await new Promise((choose) => {
             show(question, spot, { buttons: [button("Do it", true, () => choose(true)), button("I'll do it", false, () => choose(false))] });
+            if (hands) hands.ask(question, choose);
           });
           if (!going()) return;
+          if (hands) hands.ask(null);
+          left = null;
           if (!yes) return close();
+          if (yes !== true) {
+            // Out loud they can also say something else.
+            [did, acted] = [`That move wasn't made. You asked: ${question} They didn't say yes or no.`, false];
+            continue;
+          }
           await SCREEN.giveBack();
           if (at && (await moved("yes", at, "They said yes, but the screen changed before it was done."))) continue;
           field = "";
@@ -343,7 +413,7 @@
         const point = at && !stays ? { x: at.x, y: at.y } : {};
         entered = move.move === "key" && move.key === "Enter";
         if (at) line = at.y;
-        const doing = {
+        const step = {
           click: [{}, `Clicked "${name}" at ${move.x},${move.y}.`],
           doubleclick: [{ clicks: 2 }, `Double-clicked "${name}" at ${move.x},${move.y}.`],
           type: [{ text: move.text }, `Typed that into "${name}".`],
@@ -351,16 +421,17 @@
           key: [{ key: move.key }, `Pressed ${move.key}.`],
           scroll: [{ scroll: move.up ? -15 : 15 }, `Scrolled ${move.up ? "up" : "down"}.`],
         }[move.move];
-        const ok = await SCREEN.act({ ...point, ...doing[0] }).catch((e) => e);
+        const ok = await SCREEN.act({ ...point, ...step[0] }).catch((e) => e);
         if (!going()) return;
         if (ok === "password") return finish(mine, "That box is protected, like one for a password, so it's yours to type in.", spot);
         if (ok !== true) {
           return finish(mine, "I can't click yet. Allow Chalktalk under System Settings, Privacy & Security, Accessibility, then ask again.", null);
         }
         if (typing) field = name;
-        [did, acted] = [doing[1], true];
+        [did, acted, listened] = [step[1], true, false];
+        if (point.x != null) left = point;
         looked.clear();
-        told.push(doing[1]);
+        told.push(step[1]);
       }
     } catch (e) {
       if (!going()) return;
@@ -369,6 +440,10 @@
         why === "permission"
           ? "I can't see your screen yet. Allow Chalktalk under System Settings, Privacy & Security, Screen Recording, then ask again."
           : `That didn't work: ${why}`;
+      if (doing.judging) {
+        hands.show(line);
+        return leave(mine);
+      }
       marks.replaceChildren();
       finish(mine, line, null, ask());
     }
@@ -378,9 +453,20 @@
   function play({ say, box }) {
     clear();
     if (SCREEN) SCREEN.giveBack();
+    if (window.__chalktalkHands) window.__chalktalkHands.show("");
     return finish(turn, say, box ? ring({ label: box }) : null);
   }
 
   addEventListener("pagehide", clear);
-  window.__chalktalkQuick = { answer, play, clear };
+  window.__chalktalkQuick = {
+    async answer(q) {
+      await answer(q);
+      if (window.__chalktalkHands) window.__chalktalkHands.free();
+    },
+    play,
+    clear,
+    said,
+    work: () => work,
+    up: () => root.isConnected,
+  };
 })();

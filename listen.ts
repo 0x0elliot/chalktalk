@@ -12,7 +12,7 @@ const HOME = `${homedir()}/.chalktalk`;
 const TOKEN_FILE = `${HOME}/token`;
 const BLOCKED_FILE = `${HOME}/blocked.json`;
 const SEEN_FILE = `${HOME}/seen-sites.json`;
-const SCRIPTS = new Set(["point.js", "engine.js", "explain.js", "quick.js"]);
+const SCRIPTS = new Set(["point.js", "engine.js", "explain.js", "quick.js", "hands.js"]);
 const DESKTOP_ORIGINS = new Set(["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"]);
 const RECENT_LIMIT = 12;
 const LONG_POLL_MS = 50_000;
@@ -404,8 +404,8 @@ async function serve(): Promise<void> {
         const desktop = DESKTOP_ORIGINS.has(req.headers.get("origin") || "");
         if (req.method === "GET" && SCRIPTS.has(name)) {
           const file = Bun.file(new URL(`./${name}`, import.meta.url));
-          // The hotkey was just pressed, so a question is seconds away.
-          if (desktop && name === "point.js") {
+          // A hotkey was just pressed, so a question is seconds away.
+          if (desktop && (name === "point.js" || name === "hands.js")) {
             quick.ready();
             voice.ready();
           }
@@ -445,6 +445,8 @@ async function serve(): Promise<void> {
         if (req.method === "POST" && pathname === "/quick") {
           if (!desktop) return json({ error: "the desktop app only" }, 403, headers);
           try {
+            // Hands-free, no hotkey says that one is coming. The voice loads while the model thinks.
+            voice.ready();
             return json(await quick.look(JSON.parse(await req.text()) as Look), 200, headers);
           } catch (e) {
             return json({ error: e instanceof Error ? e.message : String(e) }, 502, headers);

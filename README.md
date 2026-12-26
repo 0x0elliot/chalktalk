@@ -71,7 +71,8 @@ free, open-source skill for the agent you already pay for:
   The brains are whatever model you already run; Chalktalk is one `SKILL.md` plus a small local helper.
 - **No subscription, no account.** MIT licensed. Nothing leaves your machine except what your own
   agent sends to its own model.
-- **Talk to it.** Apple dictation (or any dictation app) types straight into the question box.
+- **Talk to it.** On a Mac, [hands-free](#hands-free) listens while you just talk. Anywhere, Apple dictation
+  (or any dictation app) types straight into the question box.
 - **It talks back for free.** Phonon, a small open voice model, runs on your own machine and starts
   speaking in about a tenth of a second. ElevenLabs is optional, for a voice you already have there.
 - **Any app, not just the browser.** A Chrome bookmark for web pages and a small desktop app (Mac,
@@ -177,6 +178,29 @@ needs the `claude` command, signed in; without it, every question goes to your s
 desktop app runs, it keeps one Claude process open so that answers start at once. So far it has only been
 tried on a Mac.
 
+## Hands-free
+
+On a Mac with macOS 26, press **⌃⌥H** (or pick **Hands-free** in Chalktalk's menu) and just talk. There is no
+wake word. A sign at the bottom of the screen shows that it listens, and what it heard.
+
+- **"Turn on quiet hours."** Everything above works out loud.
+- **"Actually, make it monthly."** You can talk while it works or speaks. It goes quiet, listens, and goes on
+  from there.
+- **"Yes."** or **"No."** answers it when it asks before a final press. After half a minute without an answer it
+  drops the question.
+- **"Stop."** ends what it is doing. So does moving the mouse.
+- **"Stop listening."** turns hands-free off, and so does ⌃⌥H.
+- Circle something with ⌃⌥C, and say your question instead of typing it.
+- In a lesson, "next", "go back", "pause", "go on" and "stop" do what the buttons do.
+
+The first time, macOS asks whether Chalktalk may use the microphone.
+
+It hears everything around it, and decides for each sentence whether that was meant for it. In our tests it took
+more than 9 in 10 requests, and left more than 9 in 10 other sentences alone. When it leaves a request alone, say
+it again, or start with "Chalktalk". It works best when nobody else talks close by. Unusual names come out spelled
+the way they sound. It is off after a restart, and turns itself off when the screen locks. So far it only knows
+English words for "yes", "stop" and the like.
+
 ## Using it
 
 1. Click **Chalktalk** on any page (or press the desktop hotkey). The page dims slightly.
@@ -218,8 +242,11 @@ the lesson with its own voice and says why.
   you click **Update Chalktalk**.
 - An answer, its plan, and its replay only go to the tab and site that asked.
 - Each question asked from the desktop app sends a picture of the screen you're on to Claude, through the
-  Claude Code account signed in on your machine, and so does each step of a job it does for you. Nothing is
-  sent until you press Cmd+Enter.
+  Claude Code account signed in on your machine, and so does each step of a job it does for you. From the
+  question box, nothing is sent until you press Cmd+Enter.
+- With hands-free on, every sentence your Mac hears goes to Claude the same way, with a picture of the screen,
+  even one you say to somebody else: Claude is what decides whether it was meant for Chalktalk. The sound itself
+  never leaves your Mac and isn't saved. The microphone is on only while the sign is up.
 - Notes from a site you have never used Chalktalk on are marked as new, and Claude treats them as
   suggestions to confirm rather than instructions.
 - Claude only reads while it finds out. It clicks, types or changes something only when your own words ask
@@ -240,6 +267,11 @@ you pick, and each answer only plays in the tab that asked.
 - **It can't see or click on a Mac**: in System Settings, Privacy & Security, turn Chalktalk on under both
   Accessibility and Screen Recording. If it is already on, take it off both lists with the − button, open
   Chalktalk again and allow it when it asks.
+- **Hands-free isn't in the menu**: it needs macOS 26, and Apple's command line tools for it (System Settings,
+  General, Software Update offers them). Then run `bun ~/chalktalk/desktop.ts rebuild`. If it still isn't
+  there, the end of `~/.chalktalk/desktop-build.log` says why.
+- **Hands-free doesn't hear you**: in System Settings, turn Chalktalk on under Privacy & Security, Microphone,
+  and check which microphone is picked under Sound, Input.
 - **Questions always go to your session, never a quick answer**: run `claude --version` in a terminal. Quick
   answers need that command, and a desktop app rebuilt since they were added (`bun ~/chalktalk/desktop.ts
   rebuild`).

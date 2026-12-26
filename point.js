@@ -3,7 +3,7 @@
     if (window.__sketchPoint && window.__sketchPoint.active) window.__sketchPoint.stop();
   } catch {}
   window.__sketchPoint = null;
-  if (window.__chalktalkQuick) window.__chalktalkQuick.clear();
+  if (window.__chalktalkQuick && !window.__chalktalkSaid) window.__chalktalkQuick.clear();
   if (window.__chalktalkWaiting) window.__chalktalkWaiting();
   window.__chalktalkWaiting = null;
 
@@ -45,6 +45,17 @@
     window.__chalktalkMode = null;
     layer.style.display = "none";
   }
+  // Hands-free, there was no box: { note: what they said, told: what the quick half already said or did }
+  const SAID = window.__chalktalkSaid;
+  window.__chalktalkSaid = null;
+  if (SAID) {
+    hint.remove();
+    layer.style.pointerEvents = "none";
+    layer.style.background = "transparent";
+    state.status = "done";
+    state.note = SAID.note;
+    state.mode = "ask";
+  }
   document.documentElement.append(layer);
 
   let sessions = [];
@@ -70,7 +81,7 @@
     .then((r) => r.json())
     .then(async (s) => {
       if (s.agent) agent = s.agent;
-      if (s.lesson && s.session) {
+      if (s.lesson && s.session && !SAID) {
         const lesson = await (await fetch(`http://127.0.0.1:47321/lesson?session=${encodeURIComponent(s.session)}&tab=${TAB}&${K}`)).json();
         (0, eval)(await (await fetch("http://127.0.0.1:47321/explain.js")).text());
         stop();
@@ -82,6 +93,10 @@
         return;
       }
       sessions = (s.sessions || []).filter((x) => x.state !== "away");
+      if (SAID) {
+        if (sessions.length && !sessions.some((x) => x.id === chosen)) chosen = sessions[0].id;
+        return hand(SAID.told);
+      }
       quick = Boolean(SCREEN && SCREEN.look && s.quick);
       if (quick) (0, eval)(await (await fetch("http://127.0.0.1:47321/quick.js")).text());
       if (!sessions.length && !quick) {
@@ -170,6 +185,7 @@
     if (points.length > 2) state.strokes.push({ points, path });
     else path.remove();
     points = null;
+    if (window.__chalktalkHands) window.__chalktalkHands.circled();
   });
   ["click", "mousedown", "mouseup", "contextmenu", "wheel"].forEach((type) => layer.addEventListener(type, swallow, { passive: false }));
 
@@ -386,6 +402,7 @@
         if (s.session && !window.__sketchSession) window.__sketchSession = s.session;
         if (s.agent) agent = s.agent;
         if (s.lesson) {
+          window.__chalktalkWaiting = null;
           const lesson = await (await fetch(`http://127.0.0.1:47321/lesson${q}`)).json();
           (0, eval)(await (await fetch("http://127.0.0.1:47321/explain.js")).text());
           if (pill) pill.remove();
@@ -403,7 +420,7 @@
       })
       .catch(() => {
         if (!waiting) return;
-        showPill("#E24B4A", "Chalktalk is off · your note is on your clipboard");
+        showPill("#E24B4A", SAID ? "Chalktalk is off" : "Chalktalk is off · your note is on your clipboard");
         again(3000);
       });
   }
@@ -433,6 +450,77 @@
     state.bbox = Object.fromEntries(Object.entries(box).map(([k, v]) => [k, Math.round(v)]));
     if (!SCREEN) state.targets = findTargets(box);
     askNote(box);
+  }
+
+  // To the session, with the screenshot and what the quick half already said or did.
+  async function hand(told = []) {
+    if (SCREEN) await readScreen(state.bbox);
+    const top = state.targets[0] || {};
+    const where = SCREEN
+      ? `on screen, in ${(state.screen && state.screen.app) || "an app"}${state.screen && state.screen.window ? ` (${state.screen.window})` : ""}${state.screen && state.screen.url ? ` at ${state.screen.url}` : ""}`
+      : `on ${location.href}`;
+    const summary = [
+      `Chalktalk: I circled something ${where}`,
+      `Circled: ${top.ariaLabel || top.label || top.text || top.tag || "an area"}${top.role ? ` (${top.role}${top.checked ? `, checked=${top.checked}` : ""})` : ""}`,
+      top.context ? `In: ${top.context}` : null,
+      `Box: ${JSON.stringify(state.bbox)} in a ${innerWidth}x${innerHeight} viewport`,
+      `What's wrong: ${state.note || "(no note)"}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const toast = document.createElement("div");
+    toast.style.cssText =
+      "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;pointer-events:none";
+    layer.append(toast);
+    const shown = (text) => {
+      if (window.__chalktalkHands) return window.__chalktalkHands.show(text);
+      toast.textContent = text;
+      setTimeout(() => toast.remove(), 4000);
+    };
+    if (!SAID) navigator.clipboard.writeText(summary).catch(() => {});
+    const pageText = SCREEN
+      ? ((state.screen && state.screen.texts) || []).join("\n")
+      : (document.body.innerText || "").replace(/\n{3,}/g, "\n\n").slice(0, 15000);
+    fetch(`http://127.0.0.1:47321/point?${K}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ summary, ...result(), strokes: undefined, already: told.length ? told : undefined, pageText, surface: SCREEN ? "screen" : "page", to: chosen || undefined, tab: window.__sketchTab }),
+    })
+      .then((r) => r.json())
+      .then((s) => {
+        if (s.deliveredTo) window.__sketchSession = s.deliveredTo;
+        if (s.agent) agent = s.agent;
+        shown(
+          s.claude === "thinking"
+            ? `${who()} is thinking. The answer will show here.`
+            : `Saved. No ${who()} session is listening; paste "${LISTEN}" into one and it picks this up.`,
+        );
+        waitForLesson(Date.now() + 60 * 60 * 1000);
+      })
+      .catch(() => shown(SAID ? "Chalktalk is off, so nobody got that." : `Chalktalk is off. Your note is on your clipboard: paste it into ${who()}.`));
+  }
+
+  function ask(grown = false) {
+    if (!SCREEN) return hand();
+    // Sent before the helper has said who is there, a quick question must wait, not go to the session.
+    started.then(() => {
+      if (!quick || !window.__chalktalkQuick) return hand();
+      window.__chalktalkQuick.answer({
+        ask: state.note || "What is this?",
+        circled: state.bbox,
+        grown,
+        agent: () => (sessions.length ? who() : ""),
+        handOver: hand,
+      });
+    });
+  }
+
+  // Hands-free, what they say goes with what they circled. It comes again when their sentence has grown. Answers
+  // whether it was taken: not while they still draw, and not when they are typing.
+  let hear = null;
+  function say(words) {
+    if (state.status === "drawing" && state.strokes.length && !points) finish();
+    return Boolean(hear) && hear(words);
   }
 
   function askNote(box) {
@@ -483,70 +571,21 @@
     });
     panel.append(note, foot);
     layer.append(panel);
-    const close = () => {
+    const close = (grown) => {
       state.note = note.value.trim();
       if (!state.note && !state.bbox) return cancel();
       panel.remove();
       settle("done");
       svg.style.transition = "opacity 1.2s ease .6s";
       svg.style.opacity = "0";
-      if (!SCREEN) return hand();
-      // Sent before the helper has said who is there, a quick question must wait, not go to the session.
-      started.then(() => {
-        if (!quick || !window.__chalktalkQuick) return hand();
-        window.__chalktalkQuick.answer({
-          ask: state.note || "What is this?",
-          circled: state.bbox,
-          agent: () => (sessions.length ? who() : ""),
-          handOver: hand,
-        });
-      });
+      ask(grown);
     };
-    // To the session, with the screenshot and what the quick half already said or did.
-    const hand = async (told = []) => {
-      if (SCREEN) await readScreen(state.bbox);
-      const top = state.targets[0] || {};
-      const where = SCREEN
-        ? `on screen, in ${(state.screen && state.screen.app) || "an app"}${state.screen && state.screen.window ? ` (${state.screen.window})` : ""}${state.screen && state.screen.url ? ` at ${state.screen.url}` : ""}`
-        : `on ${location.href}`;
-      const summary = [
-        `Chalktalk: I circled something ${where}`,
-        `Circled: ${top.ariaLabel || top.label || top.text || top.tag || "an area"}${top.role ? ` (${top.role}${top.checked ? `, checked=${top.checked}` : ""})` : ""}`,
-        top.context ? `In: ${top.context}` : null,
-        `Box: ${JSON.stringify(state.bbox)} in a ${innerWidth}x${innerHeight} viewport`,
-        `What's wrong: ${state.note || "(no note)"}`,
-      ]
-        .filter(Boolean)
-        .join("\n");
-      const toast = document.createElement("div");
-      toast.style.cssText =
-        "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;pointer-events:none";
-      layer.append(toast);
-      const shown = (text) => {
-        toast.textContent = text;
-        setTimeout(() => toast.remove(), 4000);
-      };
-      navigator.clipboard.writeText(summary).catch(() => {});
-      const pageText = SCREEN
-        ? ((state.screen && state.screen.texts) || []).join("\n")
-        : (document.body.innerText || "").replace(/\n{3,}/g, "\n\n").slice(0, 15000);
-      fetch(`http://127.0.0.1:47321/point?${K}`, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain" },
-        body: JSON.stringify({ summary, ...result(), strokes: undefined, already: told.length ? told : undefined, pageText, surface: SCREEN ? "screen" : "page", to: chosen || undefined, tab: window.__sketchTab }),
-      })
-        .then((r) => r.json())
-        .then((s) => {
-          if (s.deliveredTo) window.__sketchSession = s.deliveredTo;
-          if (s.agent) agent = s.agent;
-          shown(
-            s.claude === "thinking"
-              ? `${who()} is thinking. The answer will show here.`
-              : `Saved. No ${who()} session is listening; paste "${LISTEN}" into one and it picks this up.`,
-          );
-          waitForLesson(Date.now() + 60 * 60 * 1000);
-        })
-        .catch(() => shown(`Chalktalk is off. Your note is on your clipboard: paste it into ${who()}.`));
+    hear = (words) => {
+      const first = state.status === "talking";
+      if (first && note.value.trim()) return false;
+      note.value = words;
+      close(!first);
+      return true;
     };
     note.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -616,6 +655,6 @@
     return "drawing layer removed";
   }
 
-  window.__sketchPoint = { active: true, wait, stop, result };
+  window.__sketchPoint = { active: true, wait, stop, result, say, open: () => state.status === "drawing" || state.status === "talking" };
   return "drawing layer on";
 })();

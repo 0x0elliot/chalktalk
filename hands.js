@@ -1,0 +1,266 @@
+// Hands-free: everything the microphone hears comes in here, as words. A sign at the bottom of the screen shows that it's
+// on and what it heard. A few words get their answer right here, such as "stop". The rest goes to quick mode, which
+// also finds out what wasn't meant for Chalktalk.
+(() => {
+  if (window.__chalktalkHands) window.__chalktalkHands.close();
+
+  const BASE = "http://127.0.0.1:47321";
+  const SCREEN = window.__chalktalkScreen;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const plain = (words) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const load = async (name) => (0, eval)(await (await fetch(`${BASE}/${name}`)).text());
+
+  // These have to be all they said, give or take a "please".
+  const only = (...words) => new RegExp(`^((oh|ok|okay|no|hey|please|chalk ?talk) )*(${words.join("|")})( (it|that|there|now|please|stop|thanks|thank you|chalk ?talk|a (second|moment|minute)))*$`);
+  const STOP = only("stop", "wait", "hold on", "pause", "cancel", "never ?mind", "forget it", "enough", "that s enough", "be quiet", "quiet", "shut up");
+  const NAME = /^((hey|ok|okay) )*chalk ?talk\b/;
+  const OFF = only("stop listening", "(turn|switch) off hands ?free", "(turn|switch) hands ?free off", "hands ?free off");
+  const LESSON = {
+    next: only("next", "next one", "next step", "skip"),
+    back: only("back", "go back", "previous", "previous step"),
+    pause: only("pause", "wait", "hold on"),
+    play: only("play", "go on", "continue", "carry on"),
+  };
+
+  // Out loud, a yes presses something final. So it has to be plain: "yes", or the question's own verb, and besides that
+  // only words from the question and these. Answers true, false, or null when they said something else.
+  const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|do it|go|absolutely|definitely|of course|please do|that s (right|fine|good|correct)|looks (good|right|fine))\b/;
+  const NO = /\b(no|nope|nah|not|don t|never|stop|wait|cancel|hold)\b/;
+  const SMALL = "yes yeah yep yup sure ok okay do go ahead on for it absolutely definitely of course please that s right fine good correct looks no nope nah not don t never mind stop wait cancel hold yet now just and then the to them him her thanks thank you oh chalk talk chalktalk".split(" ");
+  function decide(words, question) {
+    const said = plain(words).split(" ");
+    const known = new Set([...SMALL, ...plain(question).split(" ")]);
+    if (/\?\s*$/.test(words) || !said.every((word) => known.has(word))) return null;
+    if (NO.test(said.join(" "))) return false;
+    const verbs = [...question.toLowerCase().matchAll(/(?:^|[.!?]\s+|\s["“])(\p{L}+)/gu)].map((found) => found[1]);
+    return YES.test(said.join(" ")) || verbs.includes(said.find((word) => !["and", "then", "just", "please", "now"].includes(word))) || null;
+  }
+
+  let on = false;
+  let talking = false;
+  let problem = "";
+  // The name of the coding session that listens, if one does.
+  let agent = "";
+  // What quick mode works on or last did: { sentence: which one asked for it, words, again(the sentence, grown) }
+  let request = null;
+  // The last thing that wasn't for us, and when that was. It may have been the start of something: { words, at }
+  let begun = null;
+  // What they said since quick mode's last picture.
+  let between = [];
+  // A question that waits for their answer: { question, choose }
+  let asked = null;
+  // Said before the circle it's about was finished: { point, words, sentence }
+  let held = null;
+
+  const sign = document.createElement("div");
+  sign.dataset.sketchUi = "1";
+  const css = document.createElement("style");
+  css.textContent = "@keyframes chalktalkSpin{to{transform:rotate(360deg)}}@keyframes chalktalkHear{50%{transform:scale(1.7)}}";
+  const dot = document.createElement("span");
+  const label = document.createElement("span");
+  label.style.cssText = "min-width:0;overflow-wrap:anywhere;text-wrap:pretty";
+  const shut = document.createElement("button");
+  shut.type = "button";
+  shut.textContent = "✕";
+  shut.title = "Turn hands-free off";
+  shut.style.cssText = "flex:none;padding:4px;border:0;background:transparent;color:#fff;opacity:.55;font:12px/1 system-ui,sans-serif;cursor:pointer";
+  shut.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (problem) close();
+    else SCREEN.handsFree(false);
+  });
+  sign.append(css, dot, label, shut);
+
+  // Shows these words for as long as it takes to read them.
+  let note = "";
+  let reading = 0;
+  function show(words) {
+    note = words;
+    clearTimeout(reading);
+    reading = setTimeout(() => ((note = ""), draw()), 2500 + words.length * 45);
+    draw();
+  }
+
+  function draw() {
+    label.textContent = note || (!on ? "Getting ready…" : window.__sketchExplainClose ? "Say “next”, “back”, “pause” or “stop”" : "Listening");
+    const work = window.__chalktalkQuick && window.__chalktalkQuick.work();
+    const { bottom } = { bottom: 0, ...(window.__chalktalkSafe || {}) };
+    sign.style.cssText = `position:fixed;left:50%;bottom:${bottom + 14}px;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:9px;box-sizing:border-box;width:max-content;max-width:min(560px,calc(100vw - 48px));padding:7px 8px 7px 14px;border-radius:18px;border:1px solid #fff3;background:#2c2c2a;color:#fff;font:14px/1.35 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25)`;
+    dot.style.cssText =
+      !problem && (!on || (work && work.judging))
+        ? "flex:none;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid #fff3;border-top-color:#fff;animation:chalktalkSpin .8s linear infinite"
+        : `flex:none;width:10px;height:10px;border-radius:50%;background:${problem ? "#E24B4A" : "#1D9E75"};${talking ? "animation:chalktalkHear .6s ease-in-out infinite" : ""}`;
+    if (!sign.isConnected) document.documentElement.append(sign);
+  }
+
+  const PROBLEMS = {
+    permission: "Chalktalk can't use the microphone yet. Allow it under System Settings, Privacy & Security, Microphone, then press ⌃⌥H again.",
+    microphone: "No microphone works right now. Check System Settings, Sound, Input, then press ⌃⌥H again.",
+    language: "Your Mac couldn't get its speech recognition ready. The first time, that needs the internet. Press ⌃⌥H to try again.",
+    stopped: "Hands-free stopped by itself. Press ⌃⌥H to start it again.",
+    claude: "Hands-free needs Claude Code on this Mac.",
+  };
+  let ending = 0;
+  function fail(what) {
+    problem = what;
+    show(PROBLEMS[what]);
+    clearTimeout(reading);
+    ending = setTimeout(close, 15_000);
+  }
+
+  function close() {
+    clearTimeout(reading);
+    clearTimeout(ending);
+    sign.remove();
+    if (window.__chalktalkHands === hands) window.__chalktalkHands = null;
+    asked = null;
+    [talking, between] = [false, []];
+    // What is still up closes the window when it's done.
+    const [quick, point] = [window.__chalktalkQuick, window.__sketchPoint];
+    if ((quick && (quick.up() || quick.work())) || window.__chalktalkWaiting || window.__sketchExplainClose || (point && point.active && point.open())) return;
+    SCREEN.done();
+  }
+
+  // One event of the listener. ears.swift says what they are.
+  function hear(event) {
+    if (event.on) {
+      on = true;
+      show("Listening. Say what you want done, or ask something.");
+      return who().then((able) => {
+        if (able) return;
+        SCREEN.handsFree(false);
+        fail("claude");
+      });
+    }
+    if (event.problem) return fail(event.problem);
+    if (event.off) return problem || close();
+    if (event.talking) {
+      talking = true;
+      if (window.Chalktalk) window.Chalktalk.hush();
+    } else if (event.sentence) {
+      talking = false;
+      const words = fresh(event);
+      if (words) understand(words, event.sentence);
+    }
+    draw();
+  }
+
+  // A sentence comes at its every pause, longer each time. This gives what's new in it.
+  let last = { sentence: 0, words: "", ended: 0 };
+  function fresh({ sentence, words, from, to }) {
+    const [now, old] = [performance.now(), last];
+    last = { sentence, words, ended: now - to * 1000 };
+    const grew = old.sentence === sentence && old.words && `${plain(words)} `.startsWith(`${plain(old.words)} `);
+    if (!grew) return theirs(words, now - from * 1000, last.ended);
+    return theirs(words.split(/\s+/).slice(old.words.split(/\s+/).length).join(" "), old.ended, last.ended);
+  }
+
+  // The Mac takes Chalktalk's own voice out of what the microphone hears. Should some of it come through, it must never
+  // count as an order, let alone as a yes.
+  function theirs(words, began, ended) {
+    const meanwhile = window.__chalktalkQuick ? window.__chalktalkQuick.said.filter((line) => began < line.to + 100 && ended > line.from) : [];
+    const own = new Set(meanwhile.flatMap((line) => plain(line.text).split(" ")));
+    const all = plain(words).split(" ");
+    const rest = all.filter((word) => !own.has(word));
+    // Of its own words, some may be misheard. In between, they may have said one of the short ones.
+    if (!own.size || rest.length > all.length / 3) return words;
+    return STOP.test(rest.join(" ")) || (asked && decide(rest.join(" "), "") !== null) ? rest.join(" ") : "";
+  }
+
+  function understand(words, sentence) {
+    const said = plain(words);
+    if (OFF.test(said)) return SCREEN.handsFree(false);
+    if (window.__sketchExplainClose) {
+      const go = Object.keys(LESSON).find((name) => LESSON[name].test(said));
+      if (go) window.__sketchExplainGo[go]();
+      else if (STOP.test(said)) SCREEN.done();
+      return;
+    }
+    show(`“${last.words.length > 90 ? `…${last.words.slice(-88)}` : last.words}”`);
+    const [quick, point] = [window.__chalktalkQuick, window.__sketchPoint];
+    if (point && point.active && point.open()) {
+      held = { point, words: last.words, sentence };
+      return circled();
+    }
+    if (asked) {
+      const { question, choose } = asked;
+      const yes = decide(words, question);
+      if (yes === null) between.push(words);
+      return choose(yes ?? "other");
+    }
+    if (STOP.test(said)) {
+      [request, between] = [null, []];
+      return SCREEN.done();
+    }
+    const work = quick && quick.work();
+    // The sentence that asked for it goes on, and nothing has been done yet.
+    if (request && request.sentence === sentence && !(work && work.told.length)) return request.again(last.words);
+    between.push(words);
+    if (!work) begin(between.splice(0).join(" "), sentence);
+  }
+
+  // They said it while circling, or before. It goes along once the circle is there.
+  function circled() {
+    if (!held || held.point !== window.__sketchPoint || !held.point.say(held.words)) return;
+    request = { ...held, again: held.point.say };
+    [held, between] = [null, []];
+  }
+
+  async function begin(words, sentence, before = begun && performance.now() - begun.at < 20_000 ? begun.words : "", grown = false) {
+    request = { sentence, words, before, again: (longer) => begin(longer, sentence, before, true) };
+    [asked, begun, between] = [null, null, []];
+    who().catch(() => {});
+    if (!window.__chalktalkQuick) await load("quick.js");
+    window.__chalktalkQuick.answer({ ask: words, spoken: true, overheard: !NAME.test(plain(words)), before, grown, agent: () => agent, handOver });
+    draw();
+    while (window.__chalktalkQuick.work()?.judging) await sleep(100);
+    draw();
+  }
+
+  function handOver(told) {
+    window.__chalktalkSaid = { note: request.before ? `${request.words} (Just before that: ${request.before})` : request.words, told };
+    load("point.js");
+  }
+
+  // Whether Claude Code is there at all, and who listens there.
+  async function who() {
+    const status = await (await fetch(`${BASE}/status?tab=screen`)).json();
+    agent = (status.sessions || []).some((session) => session.state !== "away") ? status.agent || "Claude" : "";
+    return status.quick;
+  }
+
+  const hands = {
+    hear,
+    show,
+    draw,
+    circled,
+    close,
+    // The rest is for quick mode. What they said since its last picture:
+    words() {
+      const words = between.splice(0).join(" ");
+      if (words && request) request.words += ` ${words}`;
+      return words;
+    },
+    // Waits until nobody talks. Gives whether they said anything since that picture.
+    async quiet() {
+      for (const start = performance.now(); talking && performance.now() - start < 5000; ) await sleep(40);
+      return between.length > 0;
+    },
+    // Lets them answer a question out loud. After half a minute, a "yes" would be for somebody else.
+    ask(question, choose) {
+      const mine = (asked = question && { question, choose });
+      if (mine) setTimeout(() => mine === asked && choose(false), 30_000);
+    },
+    // It wasn't for us.
+    left() {
+      begun = request && { words: `${request.before || ""} ${request.words}`.trim().slice(-200), at: performance.now() };
+    },
+    // Quick mode is done. If they said something else at the very end, that's next.
+    free() {
+      if (between.length && !window.__chalktalkQuick.work()) begin(between.splice(0).join(" "), last.sentence);
+    },
+  };
+  window.__chalktalkHands = hands;
+  if (!window.__chalktalkQuick) load("quick.js").catch(() => {});
+  draw();
+})();

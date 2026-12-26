@@ -54,7 +54,7 @@ Line 2 is plain spoken words, one sentence of about ten words. Use up to three s
 - On DONE, say how things are now: "Quiet hours is on."`;
 
 export type Move = {
-  move: "show" | "say" | "click" | "doubleclick" | "type" | "replace" | "key" | "scroll" | "wait" | "done" | "start" | "pass";
+  move: "show" | "say" | "click" | "doubleclick" | "type" | "replace" | "key" | "scroll" | "wait" | "done" | "start" | "pass" | "ignore";
   x?: number;
   y?: number;
   name?: string;
@@ -72,10 +72,17 @@ export type Look = {
   circled?: { x: number; y: number; w: number; h: number } | null;
   app?: string;
   window?: string;
+  // Hands-free: the microphone heard this, and it may not be for us. And what it heard just before.
+  overheard?: boolean;
+  before?: string;
+  // The same sentence again, now that it's longer.
+  grown?: boolean;
+  // Hands-free: what the microphone heard since the last picture.
+  heard?: string;
 };
 
 export function readMove(reply: string): Move {
-  const verb = /^(SHOW|SAY|CLICK|DOUBLECLICK|TYPE|REPLACE|KEY|SCROLL|WAIT|DONE|START|PASS)\b\s*(.*)$/;
+  const verb = /^(SHOW|SAY|CLICK|DOUBLECLICK|TYPE|REPLACE|KEY|SCROLL|WAIT|DONE|START|PASS|IGNORE)\b\s*(.*)$/;
   // Now and then it makes up a move, such as SEND "Send" 1615,1002. That is a press.
   const press = (l: string) => (verb.test(l) ? l : l.replace(/^[A-Z]+(?=\s+"[^"]*"\s*\d+\s*,\s*\d+)/, "CLICK"));
   const lines = reply.trim().split("\n").map((l) => press(l.trim())).filter(Boolean);
@@ -93,14 +100,14 @@ export function readMove(reply: string): Move {
   if (typing) move.text = after.replace(/^"(.*)"$/, "$1");
   else if (move.move === "key") move.key = after;
   else if (move.move === "scroll") move.up = /^up\b/i.test(after);
-  if (move.move === "pass") move.say = "";
+  if (move.move === "pass" || move.move === "ignore") move.say = "";
   // Typing sends nothing by itself; the click or key that does comes next. They are asked about that one
   // unless it says the press is harmless, so a word it made up asks too.
   else if (["click", "doubleclick", "key"].includes(move.move)) move.confirm = !/\[(opens|changes)\]$/i.test(tail);
   return move;
 }
 
-type Turn = { text: string; at: number; answered: boolean; answer: (text: string) => void; fail: (error: Error) => void; over: () => void };
+type Turn = { text: string; at: number; answered: boolean; question: boolean; answer: (text: string) => void; fail: (error: Error) => void; over: () => void };
 
 // Answers take one to three seconds. Now and then one never starts, and a minute can go by.
 const STUCK_MS = 6000;
@@ -109,6 +116,7 @@ class Eye {
   private proc;
   private turn: Turn | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+  private dropped = 0;
   alive = true;
 
   constructor(command: string) {
@@ -168,21 +176,31 @@ class Eye {
     }
   }
 
-  ask(content: unknown[]): Promise<string> {
+  ask(content: unknown[], question = false): Promise<string> {
+    const before = this.dropped;
     return new Promise((answer, fail) => {
       this.queue = this.queue.then(
         () =>
           new Promise<void>((over) => {
-            if (!this.alive) {
-              fail(new Error("Claude Code closed"));
+            const outdated = question && before !== this.dropped;
+            if (!this.alive || outdated) {
+              fail(new Error(outdated ? "A newer question came" : "Claude Code closed"));
               return over();
             }
-            this.turn = { text: "", at: Date.now(), answered: false, answer, fail, over };
+            this.turn = { text: "", at: Date.now(), answered: false, question, answer, fail, over };
             this.proc.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`);
             this.proc.stdin.flush();
           }),
       );
     });
+  }
+
+  // Nobody waits for the questions so far any more. They would only hold up the next one.
+  drop(): void {
+    this.dropped++;
+    if (!this.turn?.question || this.turn.answered) return;
+    this.proc.stdin.write(`${JSON.stringify({ type: "control_request", request_id: "drop", request: { subtype: "interrupt" } })}\n`);
+    this.proc.stdin.flush();
   }
 
   get stuck(): boolean {
@@ -194,6 +212,11 @@ class Eye {
     this.proc.kill();
   }
 }
+
+// Hands-free, the microphone hears the whole room.
+const OVERHEARD =
+  "This came through a microphone that stays on while they work. It hears everything: them talking to other people, on the phone or to themselves, and videos. When it isn't clearly a request or a question for you, or it breaks off in the middle, reply with the one word IGNORE.";
+const MEANWHILE = "If that was for you, it comes first: it can change what they asked for, or put an end to it. If it wasn't, go on as before.";
 
 // How far back "and the other one" can reach.
 const RECENT_MS = 10 * 60_000;
@@ -208,7 +231,8 @@ const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
 export class Quick {
   private command = Bun.which("claude");
   private eye: Eye | null = null;
-  private past: Array<{ at: number; ask: string; say: string }> = [];
+  // What they said lately, and the answer. There is none if it wasn't for us, or was dropped for something newer.
+  private past: Array<{ at: number; ask: string; say?: string }> = [];
 
   get on(): boolean {
     return Boolean(this.command);
@@ -227,38 +251,48 @@ export class Quick {
     this.eye.ask([{ type: "text", text: "No picture yet. Reply with SAY, then: Ready." }]).catch(() => {});
   }
 
-  async look({ image, ask, did, circled, app, window }: Look): Promise<Move> {
+  async look({ image, ask, did, circled, app, window, overheard, before, grown, heard }: Look): Promise<Move> {
     // Asking again gets a new process, not a place in the queue behind the stuck one.
     if (ask != null && this.eye?.stuck) this.eye.close();
     this.ready();
     const eye = this.eye!;
     const words = [];
     if (ask != null) {
+      eye.drop();
       // Every request starts clean: old pictures slow it down, and a refusal makes it timid about
       // the next, unrelated one. What was said before comes along as text.
       eye.ask([{ type: "text", text: "/clear" }]).catch(() => {});
-      this.past = this.past.filter((p) => Date.now() - p.at < RECENT_MS).slice(-3);
+      if (grown) this.past.pop();
+      this.past = this.past.filter((p) => p.say != null && Date.now() - p.at < RECENT_MS).slice(-3);
       for (const p of this.past) words.push(`A moment ago they said: ${p.ask}`, `You answered: ${p.say}`);
       words.push(`In front now: ${app || "an app"}${window ? `, "${window}"` : ""}.`);
       if (circled) words.push(`They circled the area around ${Math.round(circled.x + circled.w / 2)},${Math.round(circled.y + circled.h / 2)}, ${circled.w} wide and ${circled.h} high.`);
-      words.push(`They say: ${ask}`);
-      this.past.push({ at: Date.now(), ask, say: "" });
-    } else words.push(`${did} Here is the screen now. They asked: ${this.past.at(-1)?.ask}`, "Your next move? DONE only when every part of that is finished. Line 2 only with DONE or a final press.");
+      words.push(overheard ? `${OVERHEARD}\nThe microphone heard: ${ask}` : `They say: ${ask}`);
+      // People stop to think in the middle of a sentence.
+      if (before) words.push(`Just before that it heard, and you left it alone: ${before}`, "If that was the start of the same sentence, take the two together. If they say the same thing again, it is for you.");
+      this.past.push({ at: Date.now(), ask: before ? `${ask} (And just before that: ${before})` : ask });
+    }
     const last = this.past.at(-1);
+    if (ask == null) {
+      words.push(`${did} Here is the screen now. They asked: ${last?.ask}`);
+      if (heard) words.push(`Just now the microphone heard: ${heard}`, MEANWHILE);
+      words.push("Your next move? DONE only when every part of that is finished. Line 2 only with DONE or a final press.");
+      if (heard && last) last.ask += ` Then the microphone heard: ${heard}`;
+    }
     let move = readMove(
       await eye.ask([
         { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
         { type: "text", text: words.join("\n") },
-      ]),
+      ], true),
     );
     let slip = "";
     if (EXAMPLES.has(`${move.x},${move.y}`)) slip = "That place is from the examples, not from this picture. Look again.";
     else if (last && move.text && TALKING.test(last.ask) && bare(move.text) === bare(last.ask)) slip = "That types their whole request to you. The same move again, with only the words that belong in the field.";
     else if (move.text === "") slip = "That has no words to type. The same move again, with the words after the place.";
-    if (slip) move = readMove(await eye.ask([{ type: "text", text: slip }]));
+    if (slip) move = readMove(await eye.ask([{ type: "text", text: slip }], true));
     // A card number does the other half no good either, so it stays here.
     if (last && move.move === "pass" && CARD.test(last.ask)) move = { move: "say", say: "Card details are yours to type." };
-    if (last && move.say) last.say = move.say;
+    if (last && move.move !== "ignore") last.say = move.say || last.say || "";
     return move;
   }
 

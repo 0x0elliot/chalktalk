@@ -1359,6 +1359,14 @@
       if (!replacing && window.__chalktalkScreen) window.__chalktalkScreen.done();
     }
     window.__sketchExplainClose = () => end(true);
+    // Hands-free, a few words do what the buttons do.
+    window.__sketchExplainGo = {
+      next: () => go(current + 1),
+      back: () => go(current - 1),
+      pause: () => paused || togglePause(),
+      play: () => paused && togglePause(),
+    };
+    if (window.__chalktalkHands) window.__chalktalkHands.show("");
 
     checkStatus();
     go(0);
