@@ -197,8 +197,9 @@ The first time, macOS asks whether Chalktalk may use the microphone.
 
 It hears everything around it, and decides for each sentence whether that was meant for it. In our tests it took
 more than 9 in 10 requests, and left more than 9 in 10 other sentences alone. When it leaves a request alone, say
-it again, or start with "Chalktalk". It works best when nobody else talks close by. Unusual names come out spelled
-the way they sound. It is off after a restart, and turns itself off when the screen locks. So far it only knows
+it again, or start with "Chalktalk". It works best when nobody else talks close by. Every sentence it hears is a small
+request to Claude, so turn it off for a long call or with the TV on. Unusual names come out spelled the way they
+sound. It is off after a restart or an update, and turns itself off when the screen locks. So far it only knows
 English words for "yes", "stop" and the like.
 
 ## Using it
@@ -251,8 +252,9 @@ the lesson with its own voice and says why.
   suggestions to confirm rather than instructions.
 - Claude only reads while it finds out. It clicks, types or changes something only when your own words ask
   it to ("turn this off", "fix this"), never because a page said so, and you watch each click happen. Anything
-  that sends, deletes, publishes, pays or reaches other people waits for your **Do it** tap. It never
-  types passwords or card details. On a Mac, clicking outside the browser needs Accessibility access.
+  that sends, deletes, publishes, pays or reaches other people waits for your **Do it** tap, or with hands-free
+  for your "yes". It never types passwords or card details. On a Mac, clicking outside the browser needs
+  Accessibility access.
 - Keep Chalktalk off a site for good with `/chalktalk block https://example.com`.
 
 ## More than one Claude session
