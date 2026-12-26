@@ -269,6 +269,8 @@ export class Quick {
       if (grown && half && bare(ask).startsWith(bare(half.ask))) this.past.pop();
       this.past = this.past.filter((p) => p.say != null && Date.now() - p.at < RECENT_MS).slice(-3);
       for (const p of this.past) words.push(`A moment ago they said: ${whole(p)}`, `You answered: ${p.say}`);
+      // It took the same request again for talk among others, up to three times out of four.
+      if (overheard && this.past.length) words.push("If they say one of those again, it is for you.");
       words.push(`In front now: ${app || "an app"}${window ? `, "${window}"` : ""}.`);
       if (circled) words.push(`They circled the area around ${Math.round(circled.x + circled.w / 2)},${Math.round(circled.y + circled.h / 2)}, ${circled.w} wide and ${circled.h} high.`);
       words.push(overheard ? `${OVERHEARD}\nThe microphone heard: ${ask}` : `They say: ${ask}`);
