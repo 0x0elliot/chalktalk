@@ -1,4 +1,5 @@
 import { $ } from "bun";
+import { openSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -60,12 +61,16 @@ async function build(): Promise<boolean> {
   process.stderr.write(`Building the desktop app (about 5 minutes the first time). Log: ${LOG_FILE}\n`);
   const found = ["bun", "claude", "cargo", "git"].map((name) => Bun.which(name)).filter((path) => path !== null);
   const env = { ...process.env, CHALKTALK_BUN: found[0], CHALKTALK_PATH: [...new Set(found.map((path) => dirname(path))), BARE_PATH].join(":") };
-  const proc = Bun.spawn(["cargo", "build", "--release"], { cwd: PROJECT, env: MAC ? env : process.env, stdout: Bun.file(LOG_FILE), stderr: Bun.file(LOG_FILE) });
+  // Emptied first. Otherwise the end of a longer, older log stays below the new lines.
+  await Bun.write(LOG_FILE, "");
+  // One handle for both outputs. As two files they would write over each other.
+  const log = openSync(LOG_FILE, "a");
+  const proc = Bun.spawn(["cargo", "build", "--release"], { cwd: PROJECT, env: MAC ? env : process.env, stdout: log, stderr: log });
   if ((await proc.exited) !== 0) {
     out(`The build failed. The last lines of ${LOG_FILE} say why.`);
     return false;
   }
-  if (MAC) await bundle();
+  if (MAC) await bundle().catch((stopped) => fail(`The new app was built, but couldn't be finished. ${why(stopped)}`));
   return true;
 }
 
@@ -186,15 +191,15 @@ async function rebuild(withApp: boolean): Promise<void> {
   if (withApp) out("ready");
   const again = !withApp || (await Bun.stdin.text()) === "go";
   // The old one still runs, to say so if this fails.
-  if (MAC) await install().catch((refused: Error) => fail(`The new app can't go into ${dirname(APP)}. ${refused.message}`));
+  if (MAC) await install().catch((refused) => fail(`The new app can't go into ${dirname(APP)}. ${why(refused)}`));
   if (again) await stop();
   await endHelper();
   if (again) await start(...(withApp ? ["updated"] : []));
 }
 
-// What git or bun gave as the reason, in one line and without their advice.
-function why(ran: { stderr: Buffer }): string {
-  return ran.stderr.toString().replace(/^hint:.*$/gm, "").trim().replace(/\s+/g, " ");
+// What a program or a file error gave as the reason, in one line and without git's advice.
+function why(failed: { stderr?: Buffer; message?: string }): string {
+  return (failed.stderr?.toString() || failed.message || "").replace(/^hint:.*$/gm, "").trim().replace(/\s+/g, " ");
 }
 
 // "newer" when GitHub has something the app was built without, "current" when it hasn't, or why it can't be asked.
