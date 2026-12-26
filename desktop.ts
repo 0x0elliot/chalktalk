@@ -14,6 +14,7 @@ const BINARY = join(PROJECT, "target", "release", process.platform === "win32" ?
 const ID = "dev.chalktalk.desktop";
 const APP = join(homedir(), "Applications", "Chalktalk.app");
 const PROGRAM = MAC ? join(APP, "Contents", "MacOS", "Chalktalk") : BINARY;
+const MADE = join(PROJECT, "target", "Chalktalk.app");
 const KEY_FILE = join(HOME, "signing.p12");
 const LOGIN_FILE = join(homedir(), "Library", "LaunchAgents", `${ID}.plist`);
 const BARE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -23,10 +24,23 @@ const [command = "start", option] = Bun.argv.slice(2);
 function out(line: string): void {
   process.stdout.write(`${line}\n`);
 }
+// An update ends the app that asked for it, and with it whoever reads this.
+process.stdout.on("error", () => {});
+
+function fail(line: string): never {
+  out(line);
+  process.exit(1);
+}
+
+// Only this folder's own history. A copy inside somebody's project has none, and must leave theirs alone.
+function git(...words: string[]) {
+  return $`git -C ${import.meta.dir} --git-dir=.git ${words}`.quiet().nothrow();
+}
 
 async function running(): Promise<number[]> {
-  // The second one is the plain program that Macs ran before there was an app.
-  if (MAC) return (await $`pgrep -f ${`^(${PROGRAM}|${BINARY})`}`.quiet().nothrow().text()).split("\n").filter(Boolean).map(Number);
+  // The second one is the plain program that Macs ran before there was an app. Without -a, pgrep leaves out the
+  // app that started us, and an update is started by the app.
+  if (MAC) return (await $`pgrep -a -f ${`^(${PROGRAM}|${BINARY})`}`.quiet().nothrow().text()).split("\n").filter(Boolean).map(Number);
   const file = Bun.file(PID_FILE);
   const pid = (await file.exists()) ? Number((await file.text()).trim()) : 0;
   if (!pid) return [];
@@ -43,15 +57,15 @@ async function build(): Promise<boolean> {
     out("Rust is not installed, so the desktop app can't be built. Install it from https://rustup.rs, then run this again. The bookmark still works.");
     return false;
   }
-  out(`Building the desktop app once (about 5 minutes). Log: ${LOG_FILE}`);
-  const found = ["bun", "claude"].map((name) => Bun.which(name)).filter((path) => path !== null);
+  process.stderr.write(`Building the desktop app (about 5 minutes the first time). Log: ${LOG_FILE}\n`);
+  const found = ["bun", "claude", "cargo", "git"].map((name) => Bun.which(name)).filter((path) => path !== null);
   const env = { ...process.env, CHALKTALK_BUN: found[0], CHALKTALK_PATH: [...new Set(found.map((path) => dirname(path))), BARE_PATH].join(":") };
   const proc = Bun.spawn(["cargo", "build", "--release"], { cwd: PROJECT, env: MAC ? env : process.env, stdout: Bun.file(LOG_FILE), stderr: Bun.file(LOG_FILE) });
   if ((await proc.exited) !== 0) {
     out(`The build failed. The last lines of ${LOG_FILE} say why.`);
     return false;
   }
-  if (MAC) await install();
+  if (MAC) await bundle();
   return true;
 }
 
@@ -90,11 +104,10 @@ async function sign(app: string): Promise<void> {
   }
 }
 
-async function install(): Promise<void> {
-  const made = join(PROJECT, "target", "Chalktalk.app");
+async function bundle(): Promise<void> {
   const { version } = await Bun.file(join(PROJECT, "tauri.conf.json")).json();
-  await rm(made, { recursive: true, force: true });
-  await plist(join(made, "Contents", "Info.plist"), {
+  await rm(MADE, { recursive: true, force: true });
+  await plist(join(MADE, "Contents", "Info.plist"), {
     CFBundleIdentifier: ID,
     CFBundleName: "Chalktalk",
     CFBundleExecutable: "Chalktalk",
@@ -102,38 +115,46 @@ async function install(): Promise<void> {
     CFBundlePackageType: "APPL",
     CFBundleShortVersionString: version,
     CFBundleVersion: version,
+    // What it was built from, to tell whether GitHub has something newer.
+    ChalktalkCommit: (await git("rev-parse", "HEAD")).text().trim(),
     NSHighResolutionCapable: true,
     // In the menu bar, not in the Dock.
     LSUIElement: true,
     // The helper is plain http on this machine.
     NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
   });
-  await cp(BINARY, join(made, "Contents", "MacOS", "Chalktalk"));
-  await cp(join(PROJECT, "icons", "icon.icns"), join(made, "Contents", "Resources", "icon.icns"));
-  await sign(made);
+  await cp(BINARY, join(MADE, "Contents", "MacOS", "Chalktalk"));
+  await cp(join(PROJECT, "icons", "icon.icns"), join(MADE, "Contents", "Resources", "icon.icns"));
+  await sign(MADE);
+}
+
+async function install(): Promise<void> {
   const print = async (app: string) => /CDHash=(\w+)/.exec((await $`codesign -dvvv ${app}`.quiet().nothrow()).stderr.toString())?.[1];
-  if ((await print(made)) === (await print(APP))) return;
+  if ((await print(MADE)) === (await print(APP))) return;
   const signer = async (app: string) => /designated => (.+)/.exec((await $`codesign -d -r- ${app}`.quiet().nothrow()).stdout.toString())?.[1];
-  const known = (await signer(made)) === (await signer(APP));
+  const known = (await signer(MADE)) === (await signer(APP));
   // To macOS an app signed by someone else is a different app. Its old switches would stay on and do nothing,
   // so they are cleared and macOS asks again.
   if (!known) for (const service of ["Accessibility", "ScreenCapture"]) await $`tccutil reset ${service} ${ID}`.quiet().nothrow();
   await rm(APP, { recursive: true, force: true });
   await mkdir(dirname(APP), { recursive: true });
-  await $`mv ${made} ${APP}`.quiet();
+  await $`mv ${MADE} ${APP}`.quiet();
   out(`Installed ${APP}. ${known ? "It keeps the permissions it has." : "macOS now asks for Accessibility, then Screen Recording: Chalktalk needs both to click and to see."}`);
 }
 
-async function start(): Promise<void> {
+async function start(...words: string[]): Promise<void> {
   if ((await running()).length) {
     out(`The desktop app is already running. Press ${HOTKEY} to circle anything on screen.`);
     return;
   }
   await mkdir(HOME, { recursive: true });
-  if (!(await Bun.file(PROGRAM).exists()) && !(await build())) return;
+  if (!(await Bun.file(PROGRAM).exists())) {
+    if (!(await build())) return;
+    if (MAC) await install();
+  }
   if (MAC) {
     // It outlives the chat that opens it, and some chat apps end whatever carries their environment.
-    await $`open -g ${APP}`.env({ HOME: homedir(), PATH: BARE_PATH }).quiet();
+    await $`open -g ${APP} --args ${words}`.env({ HOME: homedir(), PATH: BARE_PATH }).quiet();
   } else {
     const env = { ...process.env };
     if (process.platform === "linux" && env.WAYLAND_DISPLAY) env.GDK_BACKEND = "x11";
@@ -144,10 +165,68 @@ async function start(): Promise<void> {
   out(`The desktop app is running. Press ${HOTKEY} to circle anything on screen.`);
 }
 
-async function stop(): Promise<void> {
+async function stop(): Promise<boolean> {
   const pids = await running();
   pids.forEach((pid) => process.kill(pid));
-  out(pids.length ? "The desktop app stopped." : "The desktop app is not running.");
+  while ((await running()).length) await Bun.sleep(50);
+  return pids.length > 0;
+}
+
+// The helper runs the version it was started with. The Mac app or a listening session starts the new one.
+async function endHelper(): Promise<void> {
+  await $`${process.execPath} ${join(import.meta.dir, "listen.ts")} stop`.quiet().nothrow();
+}
+
+// The old version stays until the new one is ready to take its place.
+async function rebuild(withApp: boolean): Promise<void> {
+  // Windows can't build over a program that runs.
+  if (process.platform === "win32") await stop();
+  if (!(await build())) process.exit(1);
+  // The app that asked for this answers once nothing of it is on screen. If they quit it meanwhile, no answer comes.
+  if (withApp) out("ready");
+  const again = !withApp || (await Bun.stdin.text()) === "go";
+  // The old one still runs, to say so if this fails.
+  if (MAC) await install().catch((refused: Error) => fail(`The new app can't go into ${dirname(APP)}. ${refused.message}`));
+  if (again) await stop();
+  await endHelper();
+  if (again) await start(...(withApp ? ["updated"] : []));
+}
+
+// What git or bun gave as the reason, in one line and without their advice.
+function why(ran: { stderr: Buffer }): string {
+  return ran.stderr.toString().replace(/^hint:.*$/gm, "").trim().replace(/\s+/g, " ");
+}
+
+// "newer" when GitHub has something the app was built without, "current" when it hasn't, or why it can't be asked.
+async function newest(): Promise<string> {
+  if ((await git("rev-parse", "@{upstream}")).exitCode !== 0) return "current";
+  const asked = await git("fetch");
+  if (asked.exitCode !== 0) return why(asked);
+  // Some people only use the bookmark. An app that doesn't say what it was built from gets built again.
+  const app = await Bun.file(PROGRAM).exists();
+  const built = app ? (await $`plutil -extract ChalktalkCommit raw ${join(APP, "Contents", "Info.plist")}`.quiet().nothrow()).text().trim() : "HEAD";
+  return (await git("merge-base", "--is-ancestor", "@{upstream}", built)).exitCode === 0 ? "current" : "newer";
+}
+
+async function update(withApp: boolean): Promise<void> {
+  const packages = () => $`${process.execPath} install --production --frozen-lockfile --silent`.cwd(import.meta.dir).quiet().nothrow();
+  const had = (await git("rev-parse", "HEAD")).text().trim();
+  if (!had) fail("This copy has no git history. Get the new version the way you got this one, then run: bun desktop.ts rebuild");
+  const found = await newest();
+  if (found === "current") return out("You have the newest version.");
+  if (found !== "newer") fail(`GitHub can't be reached. ${found}`);
+  const merged = await git("merge", "--ff-only", "@{upstream}");
+  if (merged.exitCode !== 0) fail(`The new version can't go into ${import.meta.dir}. ${why(merged)}`);
+  const installed = await packages();
+  let done = installed.exitCode === 0;
+  if (!done) out(`The new version's packages didn't install. ${why(installed)}`);
+  else if (!(await Bun.file(PROGRAM).exists())) await endHelper();
+  // The new version knows best how to build itself, so its own copy of this file goes on from here.
+  else done = (await Bun.spawn([process.execPath, import.meta.path, "rebuild", ...(withApp ? ["--with-app"] : [])], { stdio: ["inherit", "inherit", "inherit"] }).exited) === 0;
+  if (done) return out("You have the newest version now.");
+  await git("reset", "--keep", had);
+  await packages();
+  fail("You still have the version you had.");
 }
 
 async function login(on: boolean): Promise<void> {
@@ -162,13 +241,13 @@ async function login(on: boolean): Promise<void> {
 }
 
 if (command === "start") await start();
-else if (command === "stop") await stop();
-else if (command === "rebuild") {
-  await stop();
-  if (await build()) await start();
-} else if (command === "login") await login(option !== "off");
+else if (command === "stop") out((await stop()) ? "The desktop app stopped." : "The desktop app is not running.");
+else if (command === "rebuild") await rebuild(option === "--with-app");
+else if (command === "update") await update(option === "--with-app");
+else if (command === "newest") out(await newest());
+else if (command === "login") await login(option !== "off");
 else if (command === "status") out((await running()).length ? "running" : "stopped");
 else {
-  process.stderr.write("usage: bun desktop.ts start | stop | rebuild | status | login [off]\n");
+  process.stderr.write("usage: bun desktop.ts start | stop | update | rebuild | status | login [off]\n");
   process.exit(1);
 }
