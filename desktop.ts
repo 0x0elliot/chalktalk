@@ -60,6 +60,8 @@ async function build(): Promise<boolean> {
   process.stderr.write(`Building the desktop app (about 5 minutes the first time). Log: ${LOG_FILE}\n`);
   const found = ["bun", "claude", "cargo", "git"].map((name) => Bun.which(name)).filter((path) => path !== null);
   const env = { ...process.env, CHALKTALK_BUN: found[0], CHALKTALK_PATH: [...new Set(found.map((path) => dirname(path))), BARE_PATH].join(":") };
+  // Emptied first. Otherwise the end of a longer, older log stays below the new lines.
+  await Bun.write(LOG_FILE, "");
   const proc = Bun.spawn(["cargo", "build", "--release"], { cwd: PROJECT, env: MAC ? env : process.env, stdout: Bun.file(LOG_FILE), stderr: Bun.file(LOG_FILE) });
   if ((await proc.exited) !== 0) {
     out(`The build failed. The last lines of ${LOG_FILE} say why.`);
