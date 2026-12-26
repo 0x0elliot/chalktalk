@@ -1,4 +1,5 @@
 import { $ } from "bun";
+import { openSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -62,7 +63,9 @@ async function build(): Promise<boolean> {
   const env = { ...process.env, CHALKTALK_BUN: found[0], CHALKTALK_PATH: [...new Set(found.map((path) => dirname(path))), BARE_PATH].join(":") };
   // Emptied first. Otherwise the end of a longer, older log stays below the new lines.
   await Bun.write(LOG_FILE, "");
-  const proc = Bun.spawn(["cargo", "build", "--release"], { cwd: PROJECT, env: MAC ? env : process.env, stdout: Bun.file(LOG_FILE), stderr: Bun.file(LOG_FILE) });
+  // One handle for both outputs. As two files they would write over each other.
+  const log = openSync(LOG_FILE, "a");
+  const proc = Bun.spawn(["cargo", "build", "--release"], { cwd: PROJECT, env: MAC ? env : process.env, stdout: log, stderr: log });
   if ((await proc.exited) !== 0) {
     out(`The build failed. The last lines of ${LOG_FILE} say why.`);
     return false;
