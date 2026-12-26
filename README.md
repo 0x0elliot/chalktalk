@@ -110,6 +110,14 @@ to "use chalktalk". The steps below are the Claude Code route, which also builds
 4. **Allow each site once.** The first time you click Chalktalk on a site, Chrome asks whether the page
    may reach apps on this device. Click **Allow**.
 
+To update it later:
+
+```bash
+cd ~/chalktalk && git pull && bun install && bun desktop.ts rebuild
+```
+
+`rebuild` also restarts the helper, which otherwise keeps running the old version.
+
 ## The desktop app: any app, not just web pages
 
 The desktop app works over anything on screen (Slack, Mail, Figma, a terminal) and on sites that block

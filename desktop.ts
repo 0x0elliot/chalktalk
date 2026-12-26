@@ -165,6 +165,8 @@ if (command === "start") await start();
 else if (command === "stop") await stop();
 else if (command === "rebuild") {
   await stop();
+  // The helper runs the version it was started with. The Mac app or a listening session starts the new one.
+  await $`${process.execPath} ${join(import.meta.dir, "listen.ts")} stop`.quiet().nothrow();
   if (await build()) await start();
 } else if (command === "login") await login(option !== "off");
 else if (command === "status") out((await running()).length ? "running" : "stopped");
