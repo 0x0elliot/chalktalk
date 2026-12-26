@@ -316,7 +316,9 @@
             continue;
           }
           const pointer = SCREEN.pointer();
-          if (left && Math.hypot(pointer.x - left.x, pointer.y - left.y) > 12) return finish(mine, "You took over, so I stopped.", null);
+          const taken = left && (Math.hypot(pointer.x - left.x, pointer.y - left.y) > 12 || (await SCREEN.typed()));
+          if (!going()) return;
+          if (taken) return finish(mine, "You took over, so I stopped.", null);
           if (doing.judging) {
             doing.judging = false;
             if (window.__chalktalkWaiting) window.__chalktalkWaiting();

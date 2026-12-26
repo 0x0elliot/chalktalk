@@ -28,6 +28,7 @@
         handsFree: (on) => invoke("hands_free", { on }),
         // A Mac tells a page about the pointer only while its window has the keyboard, and ours rarely does.
         pointer: () => pointer,
+        typed: () => invoke("typed"),
         over: (el) => el.contains(document.elementFromPoint(pointer.x, pointer.y)),
       };
 

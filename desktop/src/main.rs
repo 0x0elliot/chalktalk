@@ -141,6 +141,8 @@ struct Overlay {
     front: AtomicU32,
     capture: Mutex<Option<Capture>>,
     looked: Mutex<Option<Looked>>,
+    // When we last clicked or typed for them.
+    acted: Mutex<Option<Instant>>,
 }
 
 // The last picture the quick model was shown, and the words being read off it meanwhile.
@@ -240,7 +242,28 @@ fn act(app: AppHandle, act: Act) -> Result<bool, String> {
     }
     std::thread::sleep(Duration::from_millis(40));
     state.acting.store(false, Ordering::SeqCst);
+    *state.acted.lock().unwrap() = Some(Instant::now());
     if secret { Err("password".into()) } else { Ok(ok) }
+}
+
+/// Whether they pressed a key since our last move. Ours count as keys too, but they come before its end.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn typed(state: tauri::State<Overlay>) -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(source: i32, kind: u32) -> f64;
+    }
+    const HARDWARE: i32 = 1;
+    const KEY_DOWN: u32 = 10;
+    let pressed = unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, KEY_DOWN) };
+    state.acted.lock().unwrap().is_some_and(|at| pressed < at.elapsed().as_secs_f64())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn typed() -> bool {
+    false
 }
 
 /// macOS turns on secure input while a password box has the keyboard, in any app.
@@ -1149,7 +1172,7 @@ fn main() {
         // either wish until our first submenu opens: then the menu closes and the keyboard leaves their app.
         .activate_ignoring_other_apps(false)
         .manage(Overlay::default())
-        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, look, same, aim, give_back, rest, attend, hands_free])
+        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, typed, look, same, aim, give_back, rest, attend, hands_free])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
