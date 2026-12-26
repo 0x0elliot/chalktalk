@@ -1,7 +1,7 @@
 import { $ } from "bun";
-import { openSync } from "node:fs";
-import { chmod, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { constants, openSync, statSync } from "node:fs";
+import { access, chmod, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 const HOME = join(homedir(), ".chalktalk");
@@ -13,8 +13,13 @@ const PROJECT = join(import.meta.dir, "desktop");
 const BINARY = join(PROJECT, "target", "release", process.platform === "win32" ? "chalktalk-desktop.exe" : "chalktalk-desktop");
 // On a Mac it is an app of its own: macOS gives permissions to apps, and opens them at login.
 const ID = "dev.chalktalk.desktop";
-const APP = join(homedir(), "Applications", "Chalktalk.app");
-const PROGRAM = MAC ? join(APP, "Contents", "MacOS", "Chalktalk") : BINARY;
+// It goes into the person's own Applications folder. If they moved it to the Mac's, it stays there. Another program
+// of that name doesn't count, nor does the copy of somebody else on this Mac: that one works with their folders.
+const OWN = join(homedir(), "Applications", "Chalktalk.app");
+const SHARED = "/Applications/Chalktalk.app";
+const APP = MAC && (await says(SHARED, "CFBundleIdentifier")) === ID && statSync(SHARED).uid === userInfo().uid ? SHARED : OWN;
+const inside = (app: string) => join(app, "Contents", "MacOS", "Chalktalk");
+const PROGRAM = MAC ? inside(APP) : BINARY;
 const MADE = join(PROJECT, "target", "Chalktalk.app");
 const KEY_FILE = join(HOME, "signing.p12");
 const LOGIN_FILE = join(homedir(), "Library", "LaunchAgents", `${ID}.plist`);
@@ -38,10 +43,16 @@ function git(...words: string[]) {
   return $`git -C ${import.meta.dir} --git-dir=.git ${words}`.quiet().nothrow();
 }
 
+// What an app's Info.plist has under this name.
+async function says(app: string, name: string): Promise<string> {
+  return (await $`plutil -extract ${name} raw ${join(app, "Contents", "Info.plist")}`.quiet().nothrow()).text().trim();
+}
+
 async function running(): Promise<number[]> {
-  // The second one is the plain program that Macs ran before there was an app. Without -a, pgrep leaves out the
-  // app that started us, and an update is started by the app.
-  if (MAC) return (await $`pgrep -a -f ${`^(${PROGRAM}|${BINARY})`}`.quiet().nothrow().text()).split("\n").filter(Boolean).map(Number);
+  // Both places, because a running app that was moved still goes by the old one. The last is the plain program that
+  // Macs ran before there was an app. Without -a, pgrep leaves out the app that started us, and an update is
+  // started by the app.
+  if (MAC) return (await $`pgrep -a -U ${userInfo().uid} -f ${`^(${inside(OWN)}|${inside(SHARED)}|${BINARY})`}`.quiet().nothrow().text()).split("\n").filter(Boolean).map(Number);
   const file = Bun.file(PID_FILE);
   const pid = (await file.exists()) ? Number((await file.text()).trim()) : 0;
   if (!pid) return [];
@@ -141,8 +152,10 @@ async function install(): Promise<void> {
   // To macOS an app signed by someone else is a different app. Its old switches would stay on and do nothing,
   // so they are cleared and macOS asks again.
   if (!known) for (const service of ["Accessibility", "ScreenCapture"]) await $`tccutil reset ${service} ${ID}`.quiet().nothrow();
-  await rm(APP, { recursive: true, force: true });
   await mkdir(dirname(APP), { recursive: true });
+  // Not everybody may change the Mac's Applications folder. Asked first, or the old app would already be gone.
+  await access(dirname(APP), constants.W_OK);
+  await rm(APP, { recursive: true, force: true });
   await $`mv ${MADE} ${APP}`.quiet();
   out(`Installed ${APP}. ${known ? "It keeps the permissions it has." : "macOS now asks for Accessibility, then Screen Recording: Chalktalk needs both to click and to see."}`);
 }
@@ -209,7 +222,7 @@ async function newest(): Promise<string> {
   if (asked.exitCode !== 0) return why(asked);
   // Some people only use the bookmark. An app that doesn't say what it was built from gets built again.
   const app = await Bun.file(PROGRAM).exists();
-  const built = app ? (await $`plutil -extract ChalktalkCommit raw ${join(APP, "Contents", "Info.plist")}`.quiet().nothrow()).text().trim() : "HEAD";
+  const built = app ? await says(APP, "ChalktalkCommit") : "HEAD";
   return (await git("merge-base", "--is-ancestor", "@{upstream}", built)).exitCode === 0 ? "current" : "newer";
 }
 
@@ -217,6 +230,7 @@ async function update(withApp: boolean): Promise<void> {
   const packages = () => $`${process.execPath} install --production --frozen-lockfile`.cwd(import.meta.dir).quiet().nothrow();
   const had = (await git("rev-parse", "HEAD")).text().trim();
   if (!had) fail("This copy has no git history. Get the new version the way you got this one, then run: bun desktop.ts rebuild");
+  if (withApp && !(await Bun.file(PROGRAM).exists())) fail("Chalktalk can only update in an Applications folder, yours or the Mac's. Quit it, move it there, and open it again.");
   const found = await newest();
   if (found === "current") return out("You have the newest version.");
   if (found !== "newer") fail(`GitHub can't be reached. ${found}`);
@@ -234,6 +248,10 @@ async function update(withApp: boolean): Promise<void> {
   fail("You still have the version you had.");
 }
 
+async function openAtLogin(): Promise<void> {
+  await plist(LOGIN_FILE, { Label: ID, ProgramArguments: [PROGRAM], AssociatedBundleIdentifiers: ID, RunAtLoad: true, ProcessType: "Interactive" });
+}
+
 async function login(on: boolean): Promise<void> {
   if (!MAC) return out("Only the Mac app can start at login so far.");
   if (!on) {
@@ -241,9 +259,12 @@ async function login(on: boolean): Promise<void> {
     return out("Chalktalk no longer starts when you log in.");
   }
   await start();
-  await plist(LOGIN_FILE, { Label: ID, ProgramArguments: [PROGRAM], AssociatedBundleIdentifiers: ID, RunAtLoad: true, ProcessType: "Interactive" });
+  await openAtLogin();
   out("Chalktalk now starts when you log in.");
 }
+
+// If the app was moved, macOS still looks for it in the old place at login. The app runs us at every start.
+if (MAC && (await Bun.file(LOGIN_FILE).exists()) && !(await Bun.file(LOGIN_FILE).text()).includes(`<string>${PROGRAM}</string>`)) await openAtLogin();
 
 if (command === "start") await start();
 else if (command === "stop") out((await stop()) ? "The desktop app stopped." : "The desktop app is not running.");

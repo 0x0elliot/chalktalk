@@ -133,7 +133,8 @@ pass through to your apps everywhere except on its own boxes.
    it starts in a second. By hand: `bun ~/chalktalk/desktop.ts start` (also `stop`, `update`, `rebuild`,
    `status`).
    On a Mac this makes a real app, `~/Applications/Chalktalk.app`, which lives in the menu bar. It keeps
-   running when you close your coding session, and quick answers work without one.
+   running when you close your coding session, and quick answers work without one. You can move it to the
+   Mac's main Applications folder, but not elsewhere: it couldn't update there.
 3. On a Mac, allow it when macOS asks: **Accessibility**, so it can click and type for you, then
    **Screen Recording**, so it can see what you circled. After the second one macOS offers to quit and
    reopen Chalktalk: let it. If its icon isn't back in the menu bar after a few seconds, open Chalktalk from
