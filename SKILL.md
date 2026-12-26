@@ -62,7 +62,8 @@ fallback for drawing over an image. Read the ones you need before the first less
 - "Start it when I log in" (Mac only): `bun <skill-dir>/desktop.ts login`, and `login off` undoes it.
 - "Update Chalktalk": `bun <skill-dir>/desktop.ts update`. It gets the new version from GitHub, builds it, and
   restarts the desktop app and the helper, in about a minute. If it fails, they keep the version they had; tell
-  them the reason it prints. On a Mac the same thing is in Chalktalk's menu whenever there is a new version.
+  them the reason it prints. On a Mac the same thing is in Chalktalk's menu whenever there is a new version, and
+  its icon then has a blue dot.
 - After changing or pulling the code by hand, run `bun install` in `<skill-dir>`, then
   `bun <skill-dir>/desktop.ts rebuild`: until then the app and the helper keep running the old version. If it
   prints that macOS now asks for Accessibility and Screen Recording, tell the user; that happens once, when an
