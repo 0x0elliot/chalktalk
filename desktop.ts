@@ -214,7 +214,7 @@ async function newest(): Promise<string> {
 }
 
 async function update(withApp: boolean): Promise<void> {
-  const packages = () => $`${process.execPath} install --production --frozen-lockfile --silent`.cwd(import.meta.dir).quiet().nothrow();
+  const packages = () => $`${process.execPath} install --production --frozen-lockfile`.cwd(import.meta.dir).quiet().nothrow();
   const had = (await git("rev-parse", "HEAD")).text().trim();
   if (!had) fail("This copy has no git history. Get the new version the way you got this one, then run: bun desktop.ts rebuild");
   const found = await newest();
