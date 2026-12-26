@@ -82,6 +82,8 @@
   }
 
   function draw() {
+    // Something may still have been under way when hands-free went off.
+    if (window.__chalktalkHands !== hands) return;
     label.textContent = note || (!on ? "Getting ready…" : window.__sketchExplainClose ? "Say “next”, “back”, “pause” or “stop”" : "Listening");
     const work = window.__chalktalkQuick && window.__chalktalkQuick.work();
     const { bottom } = { bottom: 0, ...(window.__chalktalkSafe || {}) };
@@ -109,10 +111,11 @@
   }
 
   function close() {
+    if (window.__chalktalkHands !== hands) return;
+    window.__chalktalkHands = null;
     clearTimeout(reading);
     clearTimeout(ending);
     sign.remove();
-    if (window.__chalktalkHands === hands) window.__chalktalkHands = null;
     asked = null;
     [talking, between] = [false, []];
     // What is still up closes the window when it's done.
