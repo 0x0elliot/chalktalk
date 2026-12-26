@@ -276,7 +276,7 @@ async function login(on: boolean): Promise<void> {
 }
 
 // If the app was moved, macOS still looks for it in the old place at login. The app runs us at every start.
-if (MAC && (await Bun.file(PROGRAM).exists()) && (await Bun.file(LOGIN_FILE).exists()) && !(await Bun.file(LOGIN_FILE).text()).includes(`<string>${PROGRAM}</string>`)) await openAtLogin();
+if (MAC && (await Bun.file(PROGRAM).exists()) && (await Bun.file(LOGIN_FILE).exists()) && !(await Bun.file(LOGIN_FILE).text()).includes(`<string>${PROGRAM}</string>`)) await openAtLogin().catch(() => {});
 
 if (command === "start") await start();
 else if (command === "stop") out((await stop()) ? "The desktop app stopped." : "The desktop app is not running.");
