@@ -17,7 +17,8 @@ const ID = "dev.chalktalk.desktop";
 // of that name doesn't count, nor does the copy of somebody else on this Mac: that one works with their folders.
 const OWN = join(homedir(), "Applications", "Chalktalk.app");
 const SHARED = "/Applications/Chalktalk.app";
-const APP = MAC && (await says(SHARED, "CFBundleIdentifier")) === ID && statSync(SHARED).uid === userInfo().uid ? SHARED : OWN;
+const THERE = MAC ? await says(SHARED, "CFBundleIdentifier") : "";
+const APP = THERE === ID && statSync(SHARED).uid === userInfo().uid ? SHARED : OWN;
 const inside = (app: string) => join(app, "Contents", "MacOS", "Chalktalk");
 const PROGRAM = MAC ? inside(APP) : BINARY;
 const MADE = join(PROJECT, "target", "Chalktalk.app");
@@ -49,10 +50,11 @@ async function says(app: string, name: string): Promise<string> {
 }
 
 async function running(): Promise<number[]> {
-  // Both places, because a running app that was moved still goes by the old one. The last is the plain program that
-  // Macs ran before there was an app. Without -a, pgrep leaves out the app that started us, and an update is
-  // started by the app.
-  if (MAC) return (await $`pgrep -a -U ${userInfo().uid} -f ${`^(${inside(OWN)}|${inside(SHARED)}|${BINARY})`}`.quiet().nothrow().text()).split("\n").filter(Boolean).map(Number);
+  // Both places, because a running app that was moved still goes by the old one. But another program in the Mac's
+  // folder isn't ours to end. The last is the plain program that Macs ran before there was an app.
+  const ours = [OWN, ...(["", ID].includes(THERE) ? [SHARED] : [])].map(inside).concat(BINARY).join("|");
+  // Without -a, pgrep leaves out the app that started us, and an update is started by the app.
+  if (MAC) return (await $`pgrep -a -U ${userInfo().uid} -f ${`^(${ours})`}`.quiet().nothrow().text()).split("\n").filter(Boolean).map(Number);
   const file = Bun.file(PID_FILE);
   const pid = (await file.exists()) ? Number((await file.text()).trim()) : 0;
   if (!pid) return [];
@@ -149,14 +151,14 @@ async function install(): Promise<void> {
   if ((await print(MADE)) === (await print(APP))) return;
   const signer = async (app: string) => /designated => (.+)/.exec((await $`codesign -d -r- ${app}`.quiet().nothrow()).stdout.toString())?.[1];
   const known = (await signer(MADE)) === (await signer(APP));
-  // To macOS an app signed by someone else is a different app. Its old switches would stay on and do nothing,
-  // so they are cleared and macOS asks again.
-  if (!known) for (const service of ["Accessibility", "ScreenCapture"]) await $`tccutil reset ${service} ${ID}`.quiet().nothrow();
   await mkdir(dirname(APP), { recursive: true });
   // Not everybody may change the Mac's Applications folder. Asked first, or the old app would already be gone.
   await access(dirname(APP), constants.W_OK);
   await rm(APP, { recursive: true, force: true });
   await $`mv ${MADE} ${APP}`.quiet();
+  // To macOS an app signed by someone else is a different app. Its old switches would stay on and do nothing,
+  // so they are cleared and macOS asks again.
+  if (!known) for (const service of ["Accessibility", "ScreenCapture"]) await $`tccutil reset ${service} ${ID}`.quiet().nothrow();
   out(`Installed ${APP}. ${known ? "It keeps the permissions it has." : "macOS now asks for Accessibility, then Screen Recording: Chalktalk needs both to click and to see."}`);
 }
 
@@ -265,7 +267,7 @@ async function login(on: boolean): Promise<void> {
 }
 
 // If the app was moved, macOS still looks for it in the old place at login. The app runs us at every start.
-if (MAC && (await Bun.file(LOGIN_FILE).exists()) && !(await Bun.file(LOGIN_FILE).text()).includes(`<string>${PROGRAM}</string>`)) await openAtLogin();
+if (MAC && (await Bun.file(PROGRAM).exists()) && (await Bun.file(LOGIN_FILE).exists()) && !(await Bun.file(LOGIN_FILE).text()).includes(`<string>${PROGRAM}</string>`)) await openAtLogin();
 
 if (command === "start") await start();
 else if (command === "stop") out((await stop()) ? "The desktop app stopped." : "The desktop app is not running.");
