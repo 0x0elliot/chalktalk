@@ -304,12 +304,12 @@ if (steps.length > 7) warn(0, `${steps.length} steps is long for one answer`);
 if (steps.length && !sawClear && steps.length > 4) warn(0, "no clear in a long lesson — check the board can hold it");
 
 const hasClips = steps.length > 0 && steps.every((step: { audio?: string }) => step.audio);
-if (!hasClips && !(await Bun.file(`${dir}/lesson.mp3`).exists())) warn(0, "not narrated yet (no audio)");
+const audio = Bun.file(`${dir}/${lesson.audio ?? "lesson.mp3"}`);
+if (!hasClips && !(await audio.exists())) warn(0, "not narrated yet (no audio)");
 
 if (problems.length) {
   problems.forEach((p) => process.stdout.write(`  ${p}\n`));
   process.stdout.write(`${problems.length} thing${problems.length === 1 ? "" : "s"} to look at\n`);
   process.exit(1);
 }
-const audio = Bun.file(`${dir}/lesson.mp3`);
 process.stdout.write(`ok: ${steps.length} steps, ${W}×${H}, ${(await audio.exists()) ? `${Math.round(audio.size / 1000)} kB of audio` : hasClips ? "narrated per step" : "silent"}\n`);

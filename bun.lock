@@ -7,6 +7,7 @@
       "dependencies": {
         "@iconify-json/lucide": "1.2.151",
         "d3-geo": "3.1.2",
+        "phonon-tts": "0.10.2",
         "three": "0.187.0",
         "topojson-client": "3.1.0",
         "us-atlas": "3.0.1",
@@ -35,6 +36,8 @@
     "d3-geo": ["d3-geo@3.1.2", "", { "dependencies": { "d3-array": "2.5.0 - 3" } }, "sha512-5R8ZgDQorIxmauv7R6gpE/ndz+Z0qAZssigq0aXFdvPHdY41RqtW02jrRUQAL724NdPABYXo1+gQEGBBr7uKNg=="],
 
     "internmap": ["internmap@2.0.3", "", {}, "sha512-5Hh7Y1wQbvY5ooGgPbDaL5iYLAPzMTUrjMulskHLH6wnv/A+1q5rgEaiuqEjB+oxGXIVZs1FF+R/KPN3ZSQYYg=="],
+
+    "phonon-tts": ["phonon-tts@0.10.2", "", {}, "sha512-qb86pUVU0WB/gvSys4WlsIqSUU0ofagTtl2nEk8VWsiUhf1IttdVEl82SkVDH09qazh2Vj97lltIrXjFVQ2Geg=="],
 
     "three": ["three@0.187.0", "", {}, "sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA=="],
 

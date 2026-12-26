@@ -72,8 +72,21 @@
   }
 
   window.__sketchExplain = async (lesson) => {
+    if (window.__chalktalkQuick) window.__chalktalkQuick.clear();
     if (window.__sketchExplainClose) window.__sketchExplainClose();
     if (window.__sketchPoint && window.__sketchPoint.active) window.__sketchPoint.stop();
+    // A short answer has no steps: one spoken line, and a ring on the thing it's about.
+    if (lesson.answer) {
+      if (lesson.session) window.__sketchSession = lesson.session;
+      await load("/quick.js");
+      let hit = resolve(lesson.answer);
+      if (hit && hit.scrollTo) {
+        hit.scrollTo.scrollIntoView({ block: "center" });
+        hit = resolve(lesson.answer);
+      }
+      const box = hit && hit.rects[0];
+      return window.__chalktalkQuick.play({ say: lesson.answer.say, box: box && { left: box.left, top: box.top, right: box.right, bottom: box.bottom } });
+    }
     await load("/engine.js");
     window.CHALKTALK_THREE = `${BASE}/three.js`;
     const palette = window.Chalktalk.palette;
@@ -659,7 +672,10 @@
         else paint("#888780", s.queued ? `${who()} isn't listening · your question is saved` : `${who()} isn't listening`, false);
         if (s.lesson) {
           const next = await (await fetch(`${BASE}/lesson${q}`)).json().catch(() => null);
-          if (next) {
+          if (next && next.answer) {
+            caption.textContent = next.answer.say;
+            window.Chalktalk.say(`${BASE}/say${q}`, next.answer.say);
+          } else if (next) {
             await load("/explain.js");
             return window.__sketchExplain(next);
           }
@@ -705,7 +721,7 @@
       if (audio) audio.pause();
       if (track) track.pause();
       cancelAnimationFrame(follow);
-      if (window.speechSynthesis) window.speechSynthesis.cancel();
+      window.Chalktalk.hush();
     };
 
     const clipCache = new Map();
@@ -739,11 +755,7 @@
       };
       const pending = clipFor(current);
       clipFor(current + 1);
-      if (!pending) {
-        started(0);
-        browserVoice(step, finish);
-        return;
-      }
+      if (!pending) return started(0);
       pending
         .then(
           (url) =>
@@ -758,20 +770,7 @@
               };
             }),
         )
-        .catch(() => {
-          started(0);
-          browserVoice(step, finish);
-        });
-    }
-
-    function browserVoice(step, finish) {
-      if (lesson.voice !== "browser" || !step.say || !window.speechSynthesis) return;
-      const u = new SpeechSynthesisUtterance(step.say);
-      u.rate = 0.9;
-      const v = window.Chalktalk.pickVoice && window.Chalktalk.pickVoice();
-      if (v) u.voice = v;
-      u.onend = finish;
-      window.speechSynthesis.speak(u);
+        .catch(() => started(0));
     }
 
     function drawMarks(animate) {
@@ -1115,7 +1114,8 @@
       }
       if (screen) {
         const r = hit ? hit.rects[0] : null;
-        const ok = await screen({ x: r ? r.left + r.width / 2 : null, y: r ? r.top + r.height / 2 : null, text: spec.type ?? null, key: spec.key || null }).catch(() => false);
+        const ok = await screen({ x: r ? r.left + r.width / 2 : null, y: r ? r.top + r.height / 2 : null, text: spec.type ?? null, key: spec.key || null }).catch((e) => (e === "password" ? e : false));
+        if (ok === "password") return refuse();
         if (!ok) {
           caption.textContent = "The desktop app can't click yet. Allow it under Privacy & Security › Accessibility, then try again.";
           return "failed";

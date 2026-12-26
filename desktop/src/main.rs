@@ -1,13 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+mod words;
+
+use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::net::TcpStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
+#[cfg(target_os = "macos")]
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, Once};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, ShortcutState};
@@ -16,10 +22,14 @@ use xcap::image::{imageops, RgbaImage};
 const HOTKEY: &str = "ctrl+alt+c";
 const VOICE_HOTKEY: &str = "ctrl+alt+v";
 const ASK_HOTKEY: &str = "ctrl+alt+a";
+/// The voices in the menu, and what each says there. config.json has them in lower case, and voice.ts
+/// knows the first two. The first speaks until another is picked.
+const VOICES: [(&str, &str); 3] = [("Hadley", "Hadley"), ("Easton", "Easton"), ("ElevenLabs", "ElevenLabs (lessons only)")];
 
 struct Tray {
     icon: TrayIcon,
-    voice: MenuItem<tauri::Wry>,
+    voice: Submenu<tauri::Wry>,
+    voices: Vec<CheckMenuItem<tauri::Wry>>,
 }
 
 fn config_path() -> PathBuf {
@@ -30,41 +40,47 @@ fn read_config() -> Value {
     std::fs::read_to_string(config_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}))
 }
 
-fn current_voice() -> String {
-    read_config()["voice"].as_str().unwrap_or("kokoro").to_string()
+fn current_voice() -> usize {
+    let config = read_config();
+    let picked = config["voice"].as_str().unwrap_or_default();
+    VOICES.iter().position(|(name, _)| name.eq_ignore_ascii_case(picked)).unwrap_or(0)
 }
 
-fn voice_name(voice: &str) -> &'static str {
-    if voice == "elevenlabs" { "ElevenLabs" } else { "Kokoro" }
-}
-
-fn voice_label(voice: &str) -> String {
+fn voice_label(voice: usize) -> String {
     let key = if cfg!(target_os = "macos") { "⌃⌥V" } else { "Ctrl+Alt+V" };
-    format!("Voice: {}  ({key} switches)", voice_name(voice))
+    format!("Voice: {}  ({key} switches)", VOICES[voice].0)
 }
 
-fn switch_voice(app: &AppHandle) {
+fn pick_voice(app: &AppHandle, voice: usize) {
     let mut config = read_config();
     if !config.is_object() {
         config = json!({});
     }
-    let next = if config["voice"].as_str() == Some("elevenlabs") { "kokoro" } else { "elevenlabs" };
-    config["voice"] = json!(next);
+    let (name, label) = VOICES[voice];
+    config["voice"] = json!(name.to_lowercase());
     let path = config_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap_or_default());
-    let name = voice_name(next);
     if let Some(tray) = app.try_state::<Tray>() {
-        let _ = tray.voice.set_text(voice_label(next));
+        let _ = tray.voice.set_text(voice_label(voice));
+        for (i, item) in tray.voices.iter().enumerate() {
+            let _ = item.set_checked(i == voice);
+        }
         let _ = tray.icon.set_tooltip(Some(format!("Chalktalk · voice: {name}")));
         #[cfg(target_os = "macos")]
         {
+            static SHOWN: AtomicU32 = AtomicU32::new(0);
             let _ = tray.icon.set_title(Some(format!("Voice: {name}")));
+            let shown = SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
             let handle = app.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(2500));
+                // Another press since then shows a name of its own, for just as long.
+                if SHOWN.load(Ordering::SeqCst) != shown {
+                    return;
+                }
                 if let Some(tray) = handle.try_state::<Tray>() {
                     let _ = tray.icon.set_title(None::<String>);
                 }
@@ -74,11 +90,16 @@ fn switch_voice(app: &AppHandle) {
     if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
         if let Some(window) = overlay(app) {
             let _ = window.eval(&format!(
-                "(() => {{ const d = document.createElement('div'); d.textContent = 'Voice: {name}. New answers use it.'; d.style.cssText = 'position:fixed;top:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;z-index:2147483647;box-shadow:0 8px 24px #0004;pointer-events:none'; document.body.append(d); setTimeout(() => d.remove(), 2200); }})()"
+                "(() => {{ document.getElementById('chalktalk-voice')?.remove(); const d = document.createElement('div'); d.id = 'chalktalk-voice'; d.textContent = 'Voice from now on: {label}'; d.style.cssText = 'position:fixed;top:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;z-index:2147483647;box-shadow:0 8px 24px #0004;pointer-events:none'; document.body.append(d); setTimeout(() => d.remove(), 2200); }})()"
             ));
         }
     }
 }
+
+fn next_voice(app: &AppHandle) {
+    pick_voice(app, (current_voice() + 1) % VOICES.len());
+}
+
 const KEPT_FILES: usize = 40;
 
 struct Capture {
@@ -95,7 +116,23 @@ struct Capture {
 struct Overlay {
     showing: AtomicBool,
     acting: AtomicBool,
+    // An answer is up and nothing is running, so the hotkey asks again instead of closing.
+    resting: AtomicBool,
+    // The app that was in front when the hotkey was pressed.
+    front: AtomicU32,
     capture: Mutex<Option<Capture>>,
+    looked: Mutex<Option<Looked>>,
+}
+
+// The last picture the quick model was shown, and the words being read off it meanwhile.
+struct Looked {
+    picture: RgbaImage,
+    reading: Option<JoinHandle<Vec<words::Line>>>,
+    lines: Vec<words::Line>,
+    // How far the picture was shrunk for the model, and how many of its pixels make a point.
+    fit: f64,
+    scale: f64,
+    offset: (f64, f64),
 }
 
 #[derive(Deserialize)]
@@ -112,6 +149,10 @@ struct Act {
     y: Option<f64>,
     text: Option<String>,
     key: Option<String>,
+    // Two opens a file, three selects what a field holds.
+    clicks: Option<u32>,
+    // Lines to scroll, down when positive.
+    scroll: Option<i32>,
 }
 
 fn key_for(name: &str) -> Option<Key> {
@@ -129,17 +170,18 @@ fn key_for(name: &str) -> Option<Key> {
     })
 }
 
-// Click, type or press a key for the user, at a point given in overlay points. The overlay lets
-// clicks through first, so the app under it gets them. On a Mac this needs Accessibility access;
-// the first call asks for it and fails until it is given.
+// Click, type, scroll or press a key for the user, at a point given in overlay points. The overlay
+// lets clicks through first, so the app under it gets them. On a Mac this needs Accessibility access;
+// the first call asks for it and answers false until it is given. Typing into a password box is refused.
 #[tauri::command(async)]
-fn act(app: AppHandle, act: Act) -> bool {
-    let Some(window) = overlay(&app) else { return false };
+fn act(app: AppHandle, act: Act) -> Result<bool, String> {
+    let Some(window) = overlay(&app) else { return Ok(false) };
     let state = app.state::<Overlay>();
-    let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return false };
+    let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return Ok(false) };
     state.acting.store(true, Ordering::SeqCst);
     let _ = window.set_ignore_cursor_events(true);
     std::thread::sleep(Duration::from_millis(40));
+    let types = act.text.is_some() || act.key.is_some();
     let mut ok = true;
     if let (Some(x), Some(y)) = (act.x, act.y) {
         let origin = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
@@ -155,48 +197,114 @@ fn act(app: AppHandle, act: Act) -> bool {
         #[cfg(target_os = "macos")]
         activate_app_at(gx, gy);
         ok &= enigo.move_mouse(gx.round() as i32, gy.round() as i32, Coordinate::Abs).is_ok();
-        std::thread::sleep(Duration::from_millis(60));
-        ok &= enigo.button(Button::Left, Direction::Click).is_ok();
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(40));
+        if let Some(lines) = act.scroll {
+            ok &= enigo.scroll(lines, Axis::Vertical).is_ok();
+        } else {
+            for _ in 0..act.clicks.unwrap_or(1) {
+                ok &= enigo.button(Button::Left, Direction::Click).is_ok();
+            }
+        }
+        // The field needs a moment to take the keyboard. A plain click has nothing to wait for.
+        if types {
+            std::thread::sleep(Duration::from_millis(120));
+        }
     }
-    if let Some(text) = act.text.as_deref() {
-        ok &= enigo.text(text).is_ok();
+    let secret = act.text.is_some() && password_box();
+    if !secret {
+        if let Some(text) = act.text.as_deref() {
+            ok &= enigo.text(text).is_ok();
+        }
+        if let Some(key) = act.key.as_deref().and_then(key_for) {
+            ok &= enigo.key(key, Direction::Click).is_ok();
+        }
     }
-    if let Some(key) = act.key.as_deref().and_then(key_for) {
-        ok &= enigo.key(key, Direction::Click).is_ok();
-    }
-    std::thread::sleep(Duration::from_millis(60));
+    std::thread::sleep(Duration::from_millis(40));
     state.acting.store(false, Ordering::SeqCst);
-    ok
+    if secret { Err("password".into()) } else { Ok(ok) }
+}
+
+/// macOS turns on secure input while a password box has the keyboard, in any app.
+#[cfg(target_os = "macos")]
+fn password_box() -> bool {
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        fn IsSecureEventInputEnabled() -> u8;
+    }
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn password_box() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+struct OnScreen {
+    id: u32,
+    pid: i64,
+    layer: i64,
+    bounds: core_graphics::geometry::CGRect,
+    app: String,
+    title: String,
+}
+
+/// Every window on screen, front to back.
+#[cfg(target_os = "macos")]
+fn on_screen() -> Vec<OnScreen> {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use core_graphics::geometry::CGRect;
+    use core_graphics::window::{copy_window_info, kCGNullWindowID, kCGWindowListOptionOnScreenOnly};
+
+    let Some(windows) = copy_window_info(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) else { return Vec::new() };
+    windows
+        .iter()
+        .filter_map(|w| {
+            let w = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(*w as _) };
+            let number = |key: &str| w.find(CFString::new(key)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64());
+            let words = |key: &str| w.find(CFString::new(key)).and_then(|v| v.downcast::<CFString>()).map(|s| s.to_string()).unwrap_or_default();
+            let bounds = w.find(CFString::new("kCGWindowBounds"))?.downcast::<CFDictionary>()?;
+            Some(OnScreen {
+                id: number("kCGWindowNumber")? as u32,
+                pid: number("kCGWindowOwnerPID")?,
+                layer: number("kCGWindowLayer")?,
+                bounds: CGRect::from_dict_representation(&bounds)?,
+                app: words("kCGWindowOwnerName"),
+                title: words("kCGWindowName"),
+            })
+        })
+        .collect()
 }
 
 /// Activates the app that owns the topmost ordinary window at a global point (in points),
 /// skipping Chalktalk's own windows, and waits briefly for it to come forward.
 #[cfg(target_os = "macos")]
 fn activate_app_at(x: f64, y: f64) {
-    use core_foundation::base::{CFType, TCFType};
-    use core_foundation::dictionary::CFDictionary;
-    use core_foundation::number::CFNumber;
-    use core_foundation::string::CFString;
-    use core_graphics::geometry::CGRect;
-    use core_graphics::window::{copy_window_info, kCGNullWindowID, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly};
+    const MENU: i64 = 101;
+    let me = std::process::id() as i64;
+    let mut here = on_screen();
+    here.retain(|w| {
+        let r = w.bounds;
+        w.pid != me && x >= r.origin.x && y >= r.origin.y && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height
+    });
+    // An open menu belongs to the app in front, and closes when another one comes forward.
+    if here.iter().any(|w| w.layer == MENU) {
+        return;
+    }
+    if let Some(w) = here.iter().find(|w| w.layer == 0) {
+        activate(w.pid as i32);
+    }
+}
+
+/// Brings an app forward and waits briefly until it is.
+#[cfg(target_os = "macos")]
+fn activate(pid: i32) {
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 
-    let Some(windows) = copy_window_info(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID) else { return };
-    let me = std::process::id() as i64;
-    let number = |d: &CFDictionary<CFString, CFType>, key: &str| d.find(CFString::new(key)).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64());
-    let pid = windows.iter().find_map(|w| {
-        let w = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(*w as _) };
-        let pid = number(&w, "kCGWindowOwnerPID")?;
-        if pid == me || number(&w, "kCGWindowLayer")? != 0 {
-            return None;
-        }
-        let bounds = w.find(CFString::new("kCGWindowBounds"))?.downcast::<CFDictionary>()?;
-        let r = CGRect::from_dict_representation(&bounds)?;
-        let inside = x >= r.origin.x && y >= r.origin.y && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height;
-        inside.then_some(pid)
-    });
-    let Some(app) = pid.and_then(|pid| NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)) else { return };
+    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return };
     if app.isActive() {
         return;
     }
@@ -209,6 +317,48 @@ fn activate_app_at(x: f64, y: f64) {
         }
     }
     std::thread::sleep(Duration::from_millis(80));
+}
+
+#[cfg(target_os = "macos")]
+fn front_app() -> Option<u32> {
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    Some(app.processIdentifier() as u32).filter(|pid| *pid != std::process::id())
+}
+
+/// Hands the keyboard back to the app the user was in: once their question is asked, and again after
+/// they press one of our buttons.
+#[tauri::command(async)]
+fn give_back(window: WebviewWindow, state: tauri::State<Overlay>) {
+    let _pid = state.front.load(Ordering::SeqCst);
+    set_level(&window, OVER_MENUS);
+    #[cfg(target_os = "macos")]
+    if _pid != 0 {
+        activate(_pid as i32);
+    }
+}
+
+// An answer can point at the Dock, the menu bar or an open menu, so it is drawn over them. The question
+// box stays under them.
+const OVER_WINDOWS: isize = 3;
+const OVER_MENUS: isize = 102;
+
+fn set_level(window: &WebviewWindow, _level: isize) {
+    #[cfg(target_os = "macos")]
+    {
+        let w = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns) = w.ns_window() {
+                let _: () = unsafe { objc2::msg_send![ns as *mut objc2::runtime::AnyObject, setLevel: _level] };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+#[tauri::command]
+fn rest(state: tauri::State<Overlay>, resting: bool) {
+    state.resting.store(resting, Ordering::SeqCst);
 }
 
 fn screens_dir() -> PathBuf {
@@ -233,6 +383,7 @@ fn monitor_under(window: &WebviewWindow, cursor: PhysicalPosition<f64>) -> Optio
         .or_else(|| window.primary_monitor().ok().flatten())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn grab_screen(monitor: &Monitor) -> Option<RgbaImage> {
     let p = monitor.position();
     let scale = monitor.scale_factor();
@@ -245,20 +396,231 @@ fn grab_screen(monitor: &Monitor) -> Option<RgbaImage> {
     chosen.capture_image().ok()
 }
 
-fn frontmost_window() -> (String, String) {
+/// The screen without Chalktalk's own drawings: at full sharpness, or one pixel per point.
+#[cfg(target_os = "macos")]
+fn grab(monitor: &Monitor, sharp: bool) -> Option<RgbaImage> {
+    use core_foundation::array::CFArray;
+    use core_graphics::display::CGDisplay;
+    use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+    use core_graphics::window::{kCGWindowImageBestResolution, kCGWindowImageNominalResolution};
+    use std::ffi::c_void;
+
+    let scale = monitor.scale_factor();
+    let (p, s) = (monitor.position(), monitor.size());
+    let bounds = CGRect::new(&CGPoint::new(p.x as f64 / scale, p.y as f64 / scale), &CGSize::new(s.width as f64 / scale, s.height as f64 / scale));
+    let me = std::process::id() as i64;
+    let ids: Vec<*const c_void> = on_screen().iter().filter(|w| w.pid != me).map(|w| w.id as usize as *const c_void).collect();
+    let option = if sharp { kCGWindowImageBestResolution } else { kCGWindowImageNominalResolution };
+    let shot = CGDisplay::screenshot_from_windows(bounds, CFArray::from_copyable(&ids).into_untyped(), option)?;
+    let (width, height, stride) = (shot.width(), shot.height(), shot.bytes_per_row());
+    let data = shot.data();
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for row in data.bytes().chunks_exact(stride).take(height) {
+        pixels.extend_from_slice(&row[..width * 4]);
+    }
+    // It comes as blue, green, red.
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    RgbaImage::from_raw(width as u32, height as u32, pixels)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn grab(monitor: &Monitor, sharp: bool) -> Option<RgbaImage> {
+    let image = grab_screen(monitor)?;
+    if sharp {
+        return Some(image);
+    }
+    let scale = monitor.scale_factor();
+    Some(imageops::thumbnail(&image, (image.width() as f64 / scale) as u32, (image.height() as f64 / scale) as u32))
+}
+
+fn jpeg(picture: RgbaImage) -> Option<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    let rgb = image::DynamicImage::ImageRgba8(picture).to_rgb8();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&rgb).ok()?;
+    Some(jpeg)
+}
+
+/// Without Screen Recording access macOS hands over the wallpaper and nothing else.
+#[cfg(target_os = "macos")]
+fn may_look() -> bool {
+    let access = core_graphics::access::ScreenCaptureAccess;
+    access.preflight() || access.request()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn may_look() -> bool {
+    true
+}
+
+/// Asks for both permissions while they are setting things up, not in the middle of a first question.
+/// Screen Recording comes last, because macOS restarts the app once that is given.
+#[cfg(target_os = "macos")]
+fn ask_for_access(app: AppHandle) {
+    let quietly = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
+    if Enigo::new(&Settings::default()).is_err() {
+        while Enigo::new(&quietly).is_err() {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    // The first picture brings one more question from macOS, which takes the keyboard. So one is taken now.
+    if may_look() {
+        if let Ok(Some(monitor)) = app.primary_monitor() {
+            grab(&monitor, false);
+        }
+    }
+}
+
+// A blinking cursor is not news.
+fn alike<'a>(a: impl Iterator<Item = &'a [u8]>, b: impl Iterator<Item = &'a [u8]>) -> bool {
+    let differs = |(p, q): &(&[u8], &[u8])| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 24);
+    a.zip(b).filter(differs).take(81).count() <= 80
+}
+
+// Neither is the menu bar's clock.
+fn same_picture(a: &RgbaImage, b: &RgbaImage) -> bool {
+    let skip = a.width() as usize * 4 * 30;
+    a.dimensions() == b.dimensions() && alike(a.as_raw()[skip..].chunks_exact(4), b.as_raw()[skip..].chunks_exact(4))
+}
+
+/// Whether the screen is still what the model was shown a second ago: all of it, or just around a
+/// place it is about to click. A page can finish loading, or a window open, while the model thinks.
+#[tauri::command(async)]
+fn same(app: AppHandle, state: tauri::State<Overlay>, x: Option<f64>, y: Option<f64>) -> bool {
+    let now = overlay(&app).and_then(|w| w.current_monitor().ok().flatten()).and_then(|m| grab(&m, false));
+    let guard = state.looked.lock().unwrap();
+    let (Some(now), Some(looked)) = (now, guard.as_ref()) else { return true };
+    let then = &looked.picture;
+    let (Some(x), Some(y)) = (x, y) else { return same_picture(then, &now) };
+    if then.dimensions() != now.dimensions() {
+        return false;
+    }
+    let (w, h) = (then.width() as f64, then.height() as f64);
+    let at = |v: f64, offset: f64, reach: f64, end: f64| {
+        let middle = (v + offset) * looked.scale;
+        let from = (middle - reach * looked.scale).clamp(0.0, end);
+        (from as u32, ((middle + reach * looked.scale).clamp(0.0, end) - from) as u32)
+    };
+    let ((left, wide), (top, high)) = (at(x, looked.offset.0, 60.0, w), at(y, looked.offset.1, 20.0, h));
+    let part = |p: &RgbaImage| imageops::crop_imm(p, left, top, wide, high).to_image().into_raw();
+    let (a, b) = (part(then), part(&now));
+    alike(a.chunks_exact(4), b.chunks_exact(4))
+}
+
+/// What the quick model sees: the screen now, one pixel per point where that fits what the model
+/// reads without shrinking it. `after` waits for the last click to show and the screen to go still.
+#[tauri::command(async)]
+fn look(app: AppHandle, after: bool) -> Result<Value, String> {
+    if !may_look() {
+        return Err("permission".into());
+    }
+    see(&app, after).ok_or_else(|| "picture".into())
+}
+
+fn see(app: &AppHandle, after: bool) -> Option<Value> {
+    use base64::Engine;
+
+    let window = overlay(app)?;
+    let monitor = window.current_monitor().ok().flatten()?;
+    let state = app.state::<Overlay>();
+    #[cfg(target_os = "macos")]
+    if let Some(pid) = front_app() {
+        state.front.store(pid, Ordering::SeqCst);
+    }
+    let before = state.looked.lock().unwrap().take().map(|l| l.picture);
+    let mut picture = grab(&monitor, false)?;
+    let mut changed = true;
+    if let (true, Some(before)) = (after, before) {
+        let start = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(60));
+            let next = grab(&monitor, false)?;
+            let still = same_picture(&picture, &next);
+            changed = !same_picture(&before, &next);
+            picture = next;
+            let waited = start.elapsed();
+            if (still && (changed || waited > Duration::from_millis(900))) || waited > Duration::from_millis(1500) {
+                break;
+            }
+        }
+    }
+    let (w, h) = picture.dimensions();
+    // 2,576 pixels on the long side and 4,784 patches of 28 pixels is what Haiku 5.5 sees at full size.
+    let patches = |k: f64| ((w as f64 * k / 28.0).ceil() * (h as f64 * k / 28.0).ceil()) as u32;
+    let mut fit = (2576.0 / w.max(h) as f64).min(1.0);
+    while patches(fit) > 4784 {
+        fit *= 0.98;
+    }
+    let small = (fit < 1.0).then(|| imageops::thumbnail(&picture, (w as f64 * fit) as u32, (h as f64 * fit) as u32));
+    let shot = jpeg(small.unwrap_or_else(|| picture.clone()))?;
+    let image = base64::engine::general_purpose::STANDARD.encode(&shot);
+    let origin = window.outer_position().ok()?;
+    let per_point = monitor.scale_factor();
+    let scale = w as f64 / (monitor.size().width as f64 / per_point);
+    let offset = ((origin.x - monitor.position().x) as f64 / per_point, (origin.y - monitor.position().y) as f64 / per_point);
+    *state.looked.lock().unwrap() = Some(Looked {
+        reading: Some(std::thread::spawn(move || words::read(&shot, w as f64, h as f64))),
+        lines: Vec::new(),
+        picture,
+        fit,
+        scale,
+        offset,
+    });
+    let (front, title) = state.capture.lock().unwrap().as_ref().map(|c| (c.app.clone(), c.window.clone())).unwrap_or_default();
+    // A point on the overlay is at (point + offset) * scale on the picture.
+    Some(json!({ "image": image, "changed": changed, "app": front, "window": title, "scale": scale * fit, "x": offset.0, "y": offset.1 }))
+}
+
+/// Turns the model's place on the picture into a place on the overlay, checked against the words that
+/// are really there. Answers null when the place makes no sense and the name is nowhere on screen.
+#[tauri::command(async)]
+fn aim(state: tauri::State<Overlay>, x: f64, y: f64, name: String, field: bool) -> Option<Value> {
+    let mut guard = state.looked.lock().unwrap();
+    let looked = guard.as_mut()?;
+    if let Some(reading) = looked.reading.take() {
+        looked.lines = reading.join().unwrap_or_default();
+    }
+    let (x, y, label) = words::settle(&looked.lines, &looked.picture, x / looked.fit, y / looked.fit, &name, field)?;
+    let across = |x: f64| x / looked.scale - looked.offset.0;
+    let down = |y: f64| y / looked.scale - looked.offset.1;
+    Some(json!({
+        "x": across(x),
+        "y": down(y),
+        "says": words::under(&looked.lines, x, y),
+        "label": label.map(|l| json!({ "left": across(l.left), "top": down(l.top), "right": across(l.right), "bottom": down(l.bottom) })),
+    }))
+}
+
+/// The app, title and process of the window they are working in. This runs on every hotkey press, so it
+/// asks macOS for the windows once.
+#[cfg(target_os = "macos")]
+fn frontmost_window() -> (String, String, u32) {
+    let front = front_app().map(i64::from);
+    let mut windows = on_screen();
+    windows.retain(|w| w.pid != std::process::id() as i64);
+    let theirs = |w: &OnScreen| Some(w.pid) == front;
+    // System panels such as Notification Centre are always on top, and nobody works in them.
+    let normal = |w: &OnScreen| w.layer == 0;
+    let first = |fits: &dyn Fn(&OnScreen) -> bool| windows.iter().find(|w| fits(w));
+    let pick = first(&|w| theirs(w) && normal(w)).or_else(|| first(&theirs)).or_else(|| first(&normal));
+    pick.map(|w| (w.app.clone(), w.title.clone(), w.pid as u32)).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn frontmost_window() -> (String, String, u32) {
     let ours = std::process::id();
     let windows = xcap::Window::all().unwrap_or_default();
     let candidates: Vec<&xcap::Window> = windows
         .iter()
         .filter(|w| w.pid().map(|p| p != ours).unwrap_or(true) && !w.is_minimized().unwrap_or(false) && w.width().unwrap_or(0) > 0)
         .collect();
-    let pick = candidates
-        .iter()
-        .find(|w| w.is_focused().unwrap_or(false))
-        .or_else(|| candidates.iter().min_by_key(|w| w.z().unwrap_or(i32::MAX)));
+    let top = candidates.iter().min_by_key(|w| w.z().unwrap_or(i32::MAX));
+    let pick = candidates.iter().find(|w| w.is_focused().unwrap_or(false)).or(top);
     match pick {
-        Some(w) => (w.app_name().unwrap_or_default(), w.title().unwrap_or_default()),
-        None => (String::new(), String::new()),
+        Some(w) => (w.app_name().unwrap_or_default(), w.title().unwrap_or_default(), w.pid().unwrap_or(0)),
+        None => (String::new(), String::new(), 0),
     }
 }
 
@@ -267,8 +629,16 @@ fn show(app: &AppHandle, mode: &str) {
     let state = app.state::<Overlay>();
     let cursor = window.cursor_position().unwrap_or(PhysicalPosition::new(0.0, 0.0));
     let Some(monitor) = monitor_under(&window, cursor) else { return };
-    let (app_name, window_title) = frontmost_window();
-    let image = grab_screen(&monitor);
+    let (app_name, window_title, pid) = frontmost_window();
+    state.front.store(pid, Ordering::SeqCst);
+    state.resting.store(false, Ordering::SeqCst);
+    let image = grab(&monitor, true);
+    // The Mac takes a second to load its text reader, so that happens while the first question is typed.
+    static READER: Once = Once::new();
+    let nearby = monitor.clone();
+    READER.call_once(|| {
+        std::thread::spawn(move || grab(&nearby, false).and_then(jpeg).map(|shot| words::read(&shot, 1.0, 1.0).len()));
+    });
     let scale = monitor.scale_factor();
     *state.capture.lock().unwrap() = Some(Capture {
         image,
@@ -282,6 +652,7 @@ fn show(app: &AppHandle, mode: &str) {
     let _ = window.set_position(*monitor.position());
     let _ = window.set_size(*monitor.size());
     let _ = window.set_ignore_cursor_events(false);
+    set_level(&window, OVER_WINDOWS);
     let _ = window.show();
     let _ = window.set_focus();
     state.showing.store(true, Ordering::SeqCst);
@@ -298,9 +669,16 @@ fn show(app: &AppHandle, mode: &str) {
 
 fn hide(app: &AppHandle) {
     let Some(window) = overlay(app) else { return };
-    app.state::<Overlay>().showing.store(false, Ordering::SeqCst);
+    let state = app.state::<Overlay>();
+    state.showing.store(false, Ordering::SeqCst);
     let _ = window.hide();
     let _ = window.eval("location.reload()");
+    // A Mac leaves the keyboard with us after our window closes. If they moved on, it's already elsewhere.
+    #[cfg(target_os = "macos")]
+    if objc2_app_kit::NSRunningApplication::currentApplication().isActive() {
+        let pid = state.front.load(Ordering::SeqCst) as i32;
+        std::thread::spawn(move || activate(pid));
+    }
 }
 
 #[tauri::command]
@@ -310,10 +688,30 @@ fn present(app: AppHandle) {
     }
 }
 
+fn helper() -> Option<TcpStream> {
+    TcpStream::connect_timeout(&([127, 0, 0, 1], 47321).into(), Duration::from_millis(500)).ok()
+}
+
+/// The helper goes when we do: we hold the other end of its stdin, and that closes however we end.
+#[cfg(target_os = "macos")]
+fn start_helper() -> Option<Child> {
+    let mut bun = Command::new(option_env!("CHALKTALK_BUN").unwrap_or("bun"));
+    // An app that macOS opens gets a bare PATH. This one is from the shell that built us, and finds claude.
+    if let Some(path) = option_env!("CHALKTALK_PATH") {
+        bun.env("PATH", path);
+    }
+    bun.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../listen.ts"))
+        .args(["serve", "--hours", "0", "--with-app"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
 fn helper_status(query: &str) -> Option<Value> {
     use std::io::{Read, Write};
-    let addr = "127.0.0.1:47321".parse().ok()?;
-    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    let mut stream = helper()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     write!(
         stream,
@@ -351,7 +749,19 @@ fn waiting_lesson() -> Option<Option<String>> {
 // Polls from Rust rather than from the overlay's page: macOS suspends a hidden web view, so a
 // page-side poll never sees a lesson that was sent without a note.
 fn watch_for_lessons(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    let mut ours: Option<Child> = None;
     loop {
+        // Nobody opens a coding session just to have the hotkey work, so on a Mac we keep a helper running.
+        #[cfg(target_os = "macos")]
+        if helper().is_none() {
+            if let Some(mut old) = ours.take() {
+                let _ = old.kill();
+                let _ = old.wait();
+            }
+            ours = start_helper();
+            std::thread::sleep(Duration::from_secs(3));
+        }
         std::thread::sleep(Duration::from_millis(1500));
         if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
             continue;
@@ -373,7 +783,8 @@ fn toggle(app: &AppHandle) {
 }
 
 fn toggle_mode(app: &AppHandle, mode: &str) {
-    if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
+    let state = app.state::<Overlay>();
+    if state.showing.load(Ordering::SeqCst) && !state.resting.load(Ordering::SeqCst) {
         hide(app);
     } else {
         show(app, mode);
@@ -464,10 +875,25 @@ fn follow_cursor(app: AppHandle) {
     });
 }
 
+/// Login and a double-click can both open us, and two copies would both answer the hotkey.
+fn already_open() -> bool {
+    let Ok(lock) = std::fs::File::create(config_path().with_file_name("desktop.lock")) else { return false };
+    let taken = matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+    // Ours until we end.
+    std::mem::forget(lock);
+    taken
+}
+
 fn main() {
+    if already_open() {
+        return;
+    }
     tauri::Builder::default()
+        // This and the window's focused(false) keep us from asking to be in front at the start. macOS remembers
+        // either wish until our first submenu opens: then the menu closes and the keyboard leaves their app.
+        .activate_ignoring_other_apps(false)
         .manage(Overlay::default())
-        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act])
+        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, look, same, aim, give_back, rest])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -481,17 +907,31 @@ fn main() {
                 .skip_taskbar(true)
                 .resizable(false)
                 .visible_on_all_workspaces(true)
+                // The app under us has the keyboard, and our buttons should still work on the first click.
+                .accept_first_mouse(true)
                 .visible(false)
+                .focused(false)
                 .build()?;
 
             let poller = app.handle().clone();
             std::thread::spawn(move || watch_for_lessons(poller));
+            #[cfg(target_os = "macos")]
+            {
+                let access = app.handle().clone();
+                std::thread::spawn(move || ask_for_access(access));
+            }
 
             let label = if cfg!(target_os = "macos") { "Explain something  ⌃⌥C" } else { "Explain something  Ctrl+Alt+C" };
             let explain = MenuItemBuilder::with_id("explain", label).build(app)?;
             let ask_label = if cfg!(target_os = "macos") { "Just ask  ⌃⌥A" } else { "Just ask  Ctrl+Alt+A" };
             let ask = MenuItemBuilder::with_id("ask", ask_label).build(app)?;
-            let voice = MenuItemBuilder::with_id("voice", voice_label(&current_voice())).build(app)?;
+            let current = current_voice();
+            let voices = VOICES
+                .iter()
+                .enumerate()
+                .map(|(i, (name, label))| CheckMenuItemBuilder::with_id(*name, label).checked(i == current).build(app))
+                .collect::<Result<Vec<_>, _>>()?;
+            let voice = voices.iter().fold(SubmenuBuilder::new(app, voice_label(current)), |menu, item| menu.item(item)).build()?;
             let quit = MenuItemBuilder::with_id("quit", "Quit Chalktalk").build(app)?;
             let menu = MenuBuilder::new(app).item(&explain).item(&ask).item(&voice).separator().item(&quit).build()?;
             let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("Chalktalk");
@@ -502,12 +942,15 @@ fn main() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "explain" => toggle(app),
                     "ask" => toggle_mode(app, "ask"),
-                    "voice" => switch_voice(app),
                     "quit" => app.exit(0),
-                    _ => {}
+                    id => {
+                        if let Some(voice) = VOICES.iter().position(|(name, _)| *name == id) {
+                            pick_voice(app, voice);
+                        }
+                    }
                 })
                 .build(app)?;
-            app.manage(Tray { icon: tray, voice });
+            app.manage(Tray { icon: tray, voice, voices });
 
             app.handle().plugin(
                 tauri_plugin_global_shortcut::Builder::new()
@@ -516,7 +959,7 @@ fn main() {
                             return;
                         }
                         if shortcut.key == Code::KeyV {
-                            switch_voice(app);
+                            next_voice(app);
                         } else if shortcut.key == Code::KeyA {
                             toggle_mode(app, "ask");
                         } else {

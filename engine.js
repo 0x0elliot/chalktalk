@@ -280,6 +280,65 @@
     return all.sort((a, b) => score(b) - score(a))[0] || null;
   }
 
+  // Chalktalk's own voice. The helper sends the sound while it's still being made, so it starts at once.
+  // Things are said one after another, and hush() drops them all.
+  const SPEECH_RATE = 24000;
+  let speaker = null;
+  let mouth = null;
+  let leave = null;
+  let arrived = Promise.resolve();
+  let quietAt = 0;
+
+  // Resolves to whether all of it was heard.
+  async function say(url, words) {
+    speaker ??= new (global.AudioContext || global.webkitAudioContext)({ sampleRate: SPEECH_RATE });
+    if (speaker.state === "suspended") speaker.resume().catch(() => {});
+    if (!mouth) {
+      leave = new AbortController();
+      mouth = speaker.createGain();
+      // As loud as the computer's built-in voice.
+      mouth.gain.value = 1.7;
+      mouth.connect(speaker.destination);
+    }
+    const [mine, before] = [mouth, arrived];
+    const sound = fetch(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: words, signal: leave.signal });
+    arrived = play(sound, mine, before).catch(() => {});
+    await arrived;
+    while (mine === mouth && speaker.currentTime < quietAt) await new Promise((r) => setTimeout(r, 40));
+    return mine === mouth;
+  }
+
+  async function play(sound, to, before) {
+    const reader = (await sound).body.getReader();
+    await before;
+    let left = new Uint8Array(0);
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      const bytes = new Uint8Array(left.length + next.value.length);
+      bytes.set(left);
+      bytes.set(next.value, left.length);
+      const samples = Math.floor(bytes.length / 4);
+      left = bytes.slice(samples * 4);
+      if (!samples) continue;
+      const piece = speaker.createBuffer(1, samples, SPEECH_RATE);
+      piece.copyToChannel(new Float32Array(bytes.buffer, 0, samples), 0);
+      const source = speaker.createBufferSource();
+      source.buffer = piece;
+      source.connect(to);
+      // A short head start, so a piece that comes late leaves no gap.
+      if (quietAt < speaker.currentTime) quietAt = speaker.currentTime + 0.08;
+      source.start(quietAt);
+      quietAt += piece.duration;
+    }
+  }
+
+  function hush() {
+    if (!mouth) return;
+    leave.abort();
+    mouth.disconnect();
+    mouth = null;
+    quietAt = 0;
+  }
+
   function make(tag, attrs, parent) {
     const node = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) if (v != null) node.setAttribute(k, v);
@@ -1785,5 +1844,5 @@
     return { go, next: () => go(current + 1), back: () => go(current - 1) };
   }
 
-  global.Chalktalk = { mount, prepare, palette: PALETTE, brands: BRANDS, pickVoice, figure: figure3d, sound };
+  global.Chalktalk = { mount, prepare, palette: PALETTE, brands: BRANDS, say, hush, figure: figure3d, sound };
 })(window);

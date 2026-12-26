@@ -14,8 +14,8 @@ const config: Record<string, unknown> = (await saved.exists()) ? ((await saved.j
 
 process.stdout.write(`
 Chalktalk reads its answers aloud. Pick a voice:
-  1. Kokoro: free, runs on this machine (about 450 MB, downloaded on first use)
-  2. ElevenLabs: more natural, needs an API key (free plan: about 20,000 characters a month)
+  1. Phonon: free, runs on this machine (about 65 MB, downloaded once)
+  2. ElevenLabs: for a voice you have there, needs an API key (free plan: about 20,000 characters a month)
 `);
 const voice = await ask("Voice [1]: ", "1");
 
@@ -46,11 +46,12 @@ Where should Chalktalk read your ElevenLabs key from? It never stores the key it
   }
   const voiceId = await ask("ElevenLabs voice id (Enter for the default): ");
   if (voiceId) config.elevenlabsVoice = voiceId;
-} else {
-  config.voice = "kokoro";
+} else if (config.voice === "elevenlabs") {
+  // Back to whichever of its own voices speaks first. One picked in the menu stays.
+  delete config.voice;
 }
 
 io.close();
 await mkdir(HOME, { recursive: true });
 await Bun.write(FILE, `${JSON.stringify(config, null, 2)}\n`);
-process.stdout.write(`\nSaved ${FILE}. Change it any time with: bun setup.ts\nSwitch voices on the fly with the desktop app's voice hotkey.\n`);
+process.stdout.write(`\nSaved ${FILE}. Change it any time with: bun setup.ts\nThe desktop app's menu switches voices too.\n`);
