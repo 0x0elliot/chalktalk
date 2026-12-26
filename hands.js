@@ -11,7 +11,7 @@
   const load = async (name) => (0, eval)(await (await fetch(`${BASE}/${name}`)).text());
 
   // These have to be all they said, give or take a "please".
-  const only = (...words) => new RegExp(`^((oh|ok|okay|no|hey|please|chalk ?talk) )*(${words.join("|")})( (it|that|there|now|please|stop|thanks|thank you|chalk ?talk|a (second|moment|minute)))*$`);
+  const only = (...words) => new RegExp(`^((oh|ok|okay|no|hey|please|chalk ?talk) )*(${words.join("|")})( (it|that|there|now|please|stop|thanks|thank you|chalk ?talk|a (second|2nd|sec|moment|minute)))*$`);
   const STOP = only("stop", "wait", "hold on", "pause", "cancel", "never ?mind", "forget it", "enough", "that s enough", "be quiet", "quiet", "shut up");
   const NAME = /^((hey|ok|okay) )*chalk ?talk\b/;
   const OFF = only("stop listening", "(turn|switch) off hands ?free", "(turn|switch) hands ?free off", "hands ?free off");
@@ -140,7 +140,7 @@
     } else if (event.sentence) {
       talking = false;
       const words = fresh(event);
-      if (words) understand(words, event.sentence);
+      if (words) understand(words, event.sentence, event.or);
     }
     draw();
   }
@@ -167,13 +167,15 @@
     return STOP.test(rest.join(" ")) || (asked && decide(rest.join(" "), "") !== null) ? rest.join(" ") : "";
   }
 
-  function understand(words, sentence) {
+  function understand(words, sentence, or = []) {
     const said = plain(words);
+    // This one must never be missed, so it's enough that it could have been one.
+    const stop = [words, ...or].some((heard) => STOP.test(plain(heard)));
     if (OFF.test(said)) return SCREEN.handsFree(false);
     if (window.__sketchExplainClose) {
       const go = Object.keys(LESSON).find((name) => LESSON[name].test(said));
       if (go) window.__sketchExplainGo[go]();
-      else if (STOP.test(said)) SCREEN.done();
+      else if (stop) SCREEN.done();
       return;
     }
     show(`“${last.words.length > 90 ? `…${last.words.slice(-88)}` : last.words}”`);
@@ -184,11 +186,11 @@
     }
     if (asked) {
       const { question, choose } = asked;
-      const yes = decide(words, question);
+      const yes = stop ? false : decide(words, question);
       if (yes === null) between.push(words);
       return choose(yes ?? "other");
     }
-    if (STOP.test(said)) {
+    if (stop) {
       [request, between] = [null, []];
       return SCREEN.done();
     }

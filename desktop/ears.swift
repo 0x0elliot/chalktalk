@@ -4,6 +4,7 @@
 //   {"talking":true}                                               somebody started to talk
 //   {"sentence":3,"words":"Open the downloads.","from":2.1,"to":0.4}   what they said so far, at every pause, and
 //                                                                  how many seconds ago. No words: it was a noise
+//   {"or":["Stuff.","Stop."], …}                                   for a word or two, also what it could have been
 //   {"problem":"permission"}                                       and it ends
 // To try it with a recording, 16-bit samples, 16,000 a second:   ears - < talk.pcm
 import AVFoundation
@@ -79,7 +80,7 @@ final class Recognizer {
 
   /// Each one hears one sentence, so the next one waits here, loaded.
   func ready() async throws {
-    let transcriber = SpeechTranscriber(locale: language, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.transcriptionConfidence])
+    let transcriber = SpeechTranscriber(locale: language, transcriptionOptions: [], reportingOptions: [.alternativeTranscriptions], attributeOptions: [.transcriptionConfidence])
     // The first time, macOS may have to download the language.
     if let missing = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) { try await missing.downloadAndInstall() }
     if format == nil { format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) }
@@ -88,18 +89,20 @@ final class Recognizer {
     next = (analyzer, transcriber)
   }
 
-  func words(in sound: [Int16]) async throws -> String {
+  func words(in sound: [Int16]) async throws -> (String, or: [String]) {
     if next == nil { try await ready() }
     let (analyzer, transcriber) = next!
     next = nil
     let heard = Task {
-      var (words, sure, parts) = ("", 0.0, 0.0)
+      var (words, sure, parts, or) = ("", 0.0, 0.0, [String]())
       for try await part in transcriber.results {
+        // More than a word or two comes in several parts.
+        or = words.isEmpty ? part.alternatives.map { String($0.characters) } : []
         words += String(part.text.characters)
         for run in part.text.runs { if let much = run.transcriptionConfidence { (sure, parts) = (sure + much, parts + 1) } }
       }
       // A noise that it takes for "yeah" gets 0.04, and what somebody said 0.5 or more.
-      return sure < parts * 0.25 ? "" : words.trimmingCharacters(in: .whitespacesAndNewlines)
+      return (sure < parts * 0.25 ? "" : words.trimmingCharacters(in: .whitespacesAndNewlines), or)
     }
     let buffer = AVAudioPCMBuffer(pcmFormat: format!, frameCapacity: AVAudioFrameCount(sound.count))!
     buffer.frameLength = buffer.frameCapacity
@@ -160,8 +163,8 @@ func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer) async {
   let clock = { ProcessInfo.processInfo.systemUptime }
   let words = Task {
     for await said in pauses {
-      let text = (try? await recognizer.words(in: said.sound)) ?? ""
-      tell(["sentence": said.number, "words": text, "from": clock() - said.from, "to": clock() - said.to])
+      let (text, or) = (try? await recognizer.words(in: said.sound)) ?? ("", [])
+      tell(["sentence": said.number, "words": text, "or": or, "from": clock() - said.from, "to": clock() - said.to])
       try? await recognizer.ready()
     }
   }
