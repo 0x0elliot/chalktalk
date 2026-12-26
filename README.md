@@ -187,7 +187,7 @@ wake word. A sign at the bottom of the screen shows that it listens, and what it
 - **"Actually, make it monthly."** You can talk while it works or speaks. It goes quiet, listens, and goes on
   from there.
 - **"Yes."** or **"No."** answers it when it asks before a final press. After half a minute without an answer it
-  drops the question.
+  drops the question. It can't tell voices apart, so a "yes" from somebody next to you counts too.
 - **"Stop."** ends what it is doing. So does moving the mouse or typing.
 - **"Stop listening."** turns hands-free off, and so does ⌃⌥H.
 - Circle something with ⌃⌥C, and say your question instead of typing it.
