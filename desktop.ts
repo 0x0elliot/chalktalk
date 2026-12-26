@@ -171,8 +171,9 @@ async function start(...words: string[]): Promise<void> {
     if (MAC) await install();
   }
   if (MAC) {
-    // It outlives the chat that opens it, and some chat apps end whatever carries their environment.
-    await $`open -g ${APP} --args ${words}`.env({ HOME: homedir(), PATH: BARE_PATH }).quiet();
+    // It outlives the chat that opens it, and some chat apps end whatever carries their environment. With -n, because
+    // for a moment after an app ended, macOS can still take it for running, and then it opens nothing.
+    await $`open -n -g ${APP} --args ${words}`.env({ HOME: homedir(), PATH: BARE_PATH }).quiet();
   } else {
     const env = { ...process.env };
     if (process.platform === "linux" && env.WAYLAND_DISPLAY) env.GDK_BACKEND = "x11";
