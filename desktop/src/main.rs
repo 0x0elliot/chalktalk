@@ -765,8 +765,12 @@ fn update(app: AppHandle) {
         let _ = tray.update.set_text(UPDATE);
         let _ = tray.update.set_enabled(true);
         let _ = tray.icon.set_title(None::<String>);
-        let alert = ["-e", "on run {what, why}", "-e", "display alert what message why", "-e", "end run"];
-        let _ = Command::new("/usr/bin/osascript").args(alert).args(["Chalktalk couldn't update", &said]).status();
+        let show = "display dialog why with title what with icon (POSIX file icon_path) buttons {\"OK\"} default button 1";
+        let icon = concat!(env!("CARGO_MANIFEST_DIR"), "/icons/icon.icns");
+        let _ = Command::new("/usr/bin/osascript")
+            .args(["-e", "on run {what, why, icon_path}", "-e", show, "-e", "end run"])
+            .args(["Chalktalk couldn't update", &said, icon])
+            .status();
     });
 }
 
