@@ -228,11 +228,14 @@ const TALKING = /^(please |can you |could you )?(tell|ask|reply|respond|answer|s
 const CARD = /\bcard\b(?=(?:\D*\d){12})/i;
 const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
+// Something they said lately, and the answer. There is none if it wasn't for us, or was dropped for something newer.
+type Said = { at: number; ask: string; before?: string; heard?: string; say?: string };
+const whole = ({ ask, before, heard }: Said) => ask + (before ? ` (And just before that: ${before})` : "") + (heard ? ` Then the microphone heard:${heard}` : "");
+
 export class Quick {
   private command = Bun.which("claude");
   private eye: Eye | null = null;
-  // What they said lately, and the answer. There is none if it wasn't for us, or was dropped for something newer.
-  private past: Array<{ at: number; ask: string; say?: string }> = [];
+  private past: Said[] = [];
 
   get on(): boolean {
     return Boolean(this.command);
@@ -262,22 +265,23 @@ export class Quick {
       // Every request starts clean: old pictures slow it down, and a refusal makes it timid about
       // the next, unrelated one. What was said before comes along as text.
       eye.ask([{ type: "text", text: "/clear" }]).catch(() => {});
-      if (grown) this.past.pop();
+      const half = this.past.at(-1);
+      if (grown && half && bare(ask).startsWith(bare(half.ask))) this.past.pop();
       this.past = this.past.filter((p) => p.say != null && Date.now() - p.at < RECENT_MS).slice(-3);
-      for (const p of this.past) words.push(`A moment ago they said: ${p.ask}`, `You answered: ${p.say}`);
+      for (const p of this.past) words.push(`A moment ago they said: ${whole(p)}`, `You answered: ${p.say}`);
       words.push(`In front now: ${app || "an app"}${window ? `, "${window}"` : ""}.`);
       if (circled) words.push(`They circled the area around ${Math.round(circled.x + circled.w / 2)},${Math.round(circled.y + circled.h / 2)}, ${circled.w} wide and ${circled.h} high.`);
       words.push(overheard ? `${OVERHEARD}\nThe microphone heard: ${ask}` : `They say: ${ask}`);
       // People stop to think in the middle of a sentence.
       if (before) words.push(`Just before that it heard, and you left it alone: ${before}`, "If that was the start of the same sentence, take the two together. If they say the same thing again, it is for you.");
-      this.past.push({ at: Date.now(), ask: before ? `${ask} (And just before that: ${before})` : ask });
+      this.past.push({ at: Date.now(), ask, before });
     }
     const last = this.past.at(-1);
     if (ask == null) {
-      words.push(`${did} Here is the screen now. They asked: ${last?.ask}`);
+      words.push(`${did} Here is the screen now. They asked: ${last && whole(last)}`);
       if (heard) words.push(`Just now the microphone heard: ${heard}`, MEANWHILE);
       words.push("Your next move? DONE only when every part of that is finished. Line 2 only with DONE or a final press.");
-      if (heard && last) last.ask += ` Then the microphone heard: ${heard}`;
+      if (heard && last) last.heard = `${last.heard ?? ""} ${heard}`;
     }
     let move = readMove(
       await eye.ask([
@@ -291,7 +295,7 @@ export class Quick {
     else if (move.text === "") slip = "That has no words to type. The same move again, with the words after the place.";
     if (slip) move = readMove(await eye.ask([{ type: "text", text: slip }], true));
     // A card number does the other half no good either, so it stays here.
-    if (last && move.move === "pass" && CARD.test(last.ask)) move = { move: "say", say: "Card details are yours to type." };
+    if (last && move.move === "pass" && CARD.test(whole(last))) move = { move: "say", say: "Card details are yours to type." };
     if (last && move.move !== "ignore") last.say = move.say || last.say || "";
     return move;
   }

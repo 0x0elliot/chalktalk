@@ -212,18 +212,19 @@
   }
 
   async function begin(words, sentence, before = begun && performance.now() - begun.at < 20_000 ? begun.words : "", grown = false) {
-    request = { sentence, words, before, again: (longer) => begin(longer, sentence, before, true) };
+    const mine = (request = { sentence, words, before, again: (longer) => begin(longer, sentence, before, true) });
     [asked, begun, between] = [null, null, []];
     who().catch(() => {});
     if (!window.__chalktalkQuick) await load("quick.js");
-    window.__chalktalkQuick.answer({ ask: words, spoken: true, overheard: !NAME.test(plain(words)), before, grown, agent: () => agent, handOver });
+    window.__chalktalkQuick.answer({ ask: words, spoken: true, overheard: !NAME.test(plain(words)), before, grown, agent: () => agent, handOver: (told) => handOver(mine, told) });
     draw();
     while (window.__chalktalkQuick.work()?.judging) await sleep(100);
     draw();
   }
 
-  function handOver(told) {
-    window.__chalktalkSaid = { note: request.before ? `${request.words} (Just before that: ${request.before})` : request.words, told };
+  // The button for this stays under an answer while they talk to others, so it can't just take the last thing it heard.
+  function handOver({ words, before }, told) {
+    window.__chalktalkSaid = { note: before ? `${words} (Just before that: ${before})` : words, told };
     load("point.js");
   }
 
