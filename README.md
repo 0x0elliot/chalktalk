@@ -110,13 +110,16 @@ to "use chalktalk". The steps below are the Claude Code route, which also builds
 4. **Allow each site once.** The first time you click Chalktalk on a site, Chrome asks whether the page
    may reach apps on this device. Click **Allow**.
 
-To update it later:
+To update it later, on a Mac: when there is a new version, **Update Chalktalk** appears in Chalktalk's menu.
+Click it and keep working. It builds the new version, then restarts by itself, usually in about a minute. On
+Windows and Linux, or without the menu:
 
 ```bash
-cd ~/chalktalk && git pull && bun install && bun desktop.ts rebuild
+bun ~/chalktalk/desktop.ts update
 ```
 
-`rebuild` also restarts the helper, which otherwise keeps running the old version.
+If an update fails, you keep the version you had, and it says why. If that command only prints a list of other
+commands, your copy is from before there were updates: run `git -C ~/chalktalk pull` once, then try again.
 
 ## The desktop app: any app, not just web pages
 
@@ -127,7 +130,8 @@ pass through to your apps everywhere except on its own boxes.
 1. Install Rust from [rustup.rs](https://rustup.rs). On Linux also install the system packages:
    `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev`.
 2. `/chalktalk listen` starts it for you. The first time it builds the app (about 5 minutes); after that
-   it starts in a second. By hand: `bun ~/chalktalk/desktop.ts start` (also `stop`, `rebuild`, `status`).
+   it starts in a second. By hand: `bun ~/chalktalk/desktop.ts start` (also `stop`, `update`, `rebuild`,
+   `status`).
    On a Mac this makes a real app, `~/Applications/Chalktalk.app`, which lives in the menu bar. It keeps
    running when you close your coding session, and quick answers work without one.
 3. On a Mac, allow it when macOS asks: **Accessibility**, so it can click and type for you, then
@@ -209,6 +213,8 @@ the lesson with its own voice and says why.
 ## Privacy and safety
 
 - The helper only listens on your own machine. Chrome asks you once per site before any page can reach it.
+- On a Mac, Chalktalk asks GitHub for a newer version when it starts and once a day. It installs one only when
+  you click **Update Chalktalk**.
 - An answer, its plan, and its replay only go to the tab and site that asked.
 - Each question asked from the desktop app sends a picture of the screen you're on to Claude, through the
   Claude Code account signed in on your machine, and so does each step of a job it does for you. Nothing is

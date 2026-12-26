@@ -14,6 +14,8 @@ use std::sync::{Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, Submenu, SubmenuBuilder};
+#[cfg(target_os = "macos")]
+use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, ShortcutState};
@@ -22,6 +24,8 @@ use xcap::image::{imageops, RgbaImage};
 const HOTKEY: &str = "ctrl+alt+c";
 const VOICE_HOTKEY: &str = "ctrl+alt+v";
 const ASK_HOTKEY: &str = "ctrl+alt+a";
+#[cfg(target_os = "macos")]
+const UPDATE: &str = "Update Chalktalk";
 /// The voices in the menu, and what each says there. config.json has them in lower case, and voice.ts
 /// knows the first two. The first speaks until another is picked.
 const VOICES: [(&str, &str); 3] = [("Hadley", "Hadley"), ("Easton", "Easton"), ("ElevenLabs", "ElevenLabs (lessons only)")];
@@ -30,6 +34,10 @@ struct Tray {
     icon: TrayIcon,
     voice: Submenu<tauri::Wry>,
     voices: Vec<CheckMenuItem<tauri::Wry>>,
+    #[cfg(target_os = "macos")]
+    menu: Menu<tauri::Wry>,
+    #[cfg(target_os = "macos")]
+    update: MenuItem<tauri::Wry>,
 }
 
 fn config_path() -> PathBuf {
@@ -70,22 +78,7 @@ fn pick_voice(app: &AppHandle, voice: usize) {
         }
         let _ = tray.icon.set_tooltip(Some(format!("Chalktalk · voice: {name}")));
         #[cfg(target_os = "macos")]
-        {
-            static SHOWN: AtomicU32 = AtomicU32::new(0);
-            let _ = tray.icon.set_title(Some(format!("Voice: {name}")));
-            let shown = SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
-            let handle = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(2500));
-                // Another press since then shows a name of its own, for just as long.
-                if SHOWN.load(Ordering::SeqCst) != shown {
-                    return;
-                }
-                if let Some(tray) = handle.try_state::<Tray>() {
-                    let _ = tray.icon.set_title(None::<String>);
-                }
-            });
-        }
+        say_by_icon(app, format!("Voice: {name}"));
     }
     if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
         if let Some(window) = overlay(app) {
@@ -94,6 +87,23 @@ fn pick_voice(app: &AppHandle, voice: usize) {
             ));
         }
     }
+}
+
+/// A few words next to our icon, for as long as it takes to read them.
+#[cfg(target_os = "macos")]
+fn say_by_icon(app: &AppHandle, words: String) {
+    static SHOWN: AtomicU32 = AtomicU32::new(0);
+    let _ = app.state::<Tray>().icon.set_title(Some(words));
+    let shown = SHOWN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2500));
+        // Anything said since then stays for just as long.
+        if SHOWN.load(Ordering::SeqCst) == shown {
+            let updating = UPDATING.load(Ordering::SeqCst).then_some("Updating…");
+            let _ = app.state::<Tray>().icon.set_title(updating);
+        }
+    });
 }
 
 fn next_voice(app: &AppHandle) {
@@ -692,21 +702,95 @@ fn helper() -> Option<TcpStream> {
     TcpStream::connect_timeout(&([127, 0, 0, 1], 47321).into(), Duration::from_millis(500)).ok()
 }
 
-/// The helper goes when we do: we hold the other end of its stdin, and that closes however we end.
+/// One of the scripts in the folder we were built in.
 #[cfg(target_os = "macos")]
-fn start_helper() -> Option<Child> {
+fn script(name: &str) -> Command {
     let mut bun = Command::new(option_env!("CHALKTALK_BUN").unwrap_or("bun"));
     // An app that macOS opens gets a bare PATH. This one is from the shell that built us, and finds claude.
     if let Some(path) = option_env!("CHALKTALK_PATH") {
         bun.env("PATH", path);
     }
-    bun.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../listen.ts"))
-        .args(["serve", "--hours", "0", "--with-app"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()
+    bun.arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(name)).stdin(Stdio::piped()).stderr(Stdio::null());
+    bun
+}
+
+/// The helper goes when we do: we hold the other end of its stdin, and that closes however we end.
+#[cfg(target_os = "macos")]
+fn start_helper() -> Option<Child> {
+    script("listen.ts").args(["serve", "--hours", "0", "--with-app"]).stdout(Stdio::null()).spawn().ok()
+}
+
+#[cfg(target_os = "macos")]
+static UPDATING: AtomicBool = AtomicBool::new(false);
+
+/// Looks for a newer version now and once a day, and puts the button in the menu when there is one.
+#[cfg(target_os = "macos")]
+fn watch_for_updates(app: AppHandle) {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let mut asked: Option<SystemTime> = None;
+    loop {
+        if asked.map_or(true, |at| at.elapsed().map_or(true, |passed| passed >= DAY)) {
+            let answer = script("desktop.ts").arg("newest").output().map(|ran| ran.stdout).unwrap_or_default();
+            match String::from_utf8_lossy(&answer).trim() {
+                "newer" => {
+                    let tray = app.state::<Tray>();
+                    // Above Quit.
+                    let _ = tray.menu.insert(&tray.update, tray.menu.items().map_or(0, |items| items.len() - 1));
+                    return;
+                }
+                "current" => asked = Some(SystemTime::now()),
+                // Often there is no connection yet right after login, so it asks again soon.
+                _ => {}
+            }
+        }
+        // Short, because the hours a Mac sleeps don't count here.
+        std::thread::sleep(Duration::from_secs(10 * 60));
+    }
+}
+
+/// Builds the new version while this one keeps working. It then ends us and starts the new one.
+#[cfg(target_os = "macos")]
+fn update(app: AppHandle) {
+    UPDATING.store(true, Ordering::SeqCst);
+    let tray = app.state::<Tray>();
+    let _ = tray.update.set_text("Updating…");
+    let _ = tray.update.set_enabled(false);
+    let _ = tray.icon.set_title(Some("Updating…"));
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let said = run_update(&app).unwrap_or_else(|e| e.to_string());
+        // We're still here, so it didn't work.
+        UPDATING.store(false, Ordering::SeqCst);
+        let tray = app.state::<Tray>();
+        let _ = tray.update.set_text(UPDATE);
+        let _ = tray.update.set_enabled(true);
+        let _ = tray.icon.set_title(None::<String>);
+        let alert = ["-e", "on run {what, why}", "-e", "display alert what message why", "-e", "end run"];
+        let _ = Command::new("/usr/bin/osascript").args(alert).args(["Chalktalk couldn't update", &said]).status();
+    });
+}
+
+/// What the update said, if it comes to an end while we're still here.
+#[cfg(target_os = "macos")]
+fn run_update(app: &AppHandle) -> std::io::Result<String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+    // In a group of its own, because macOS ends ours with us.
+    let mut run = script("desktop.ts").args(["update", "--with-app"]).stdout(Stdio::piped()).process_group(0).spawn()?;
+    let mut said = Vec::new();
+    for line in BufReader::new(run.stdout.take().expect("it is piped")).split(b'\n') {
+        let line = String::from_utf8_lossy(&line?).into_owned();
+        if line != "ready" {
+            said.push(line);
+            continue;
+        }
+        while app.state::<Overlay>().showing.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        run.stdin.take().expect("it is piped").write_all(b"go")?;
+    }
+    run.wait()?;
+    Ok(said.join("\n"))
 }
 
 fn helper_status(query: &str) -> Option<Value> {
@@ -943,6 +1027,8 @@ fn main() {
                     "explain" => toggle(app),
                     "ask" => toggle_mode(app, "ask"),
                     "quit" => app.exit(0),
+                    #[cfg(target_os = "macos")]
+                    "update" => update(app.clone()),
                     id => {
                         if let Some(voice) = VOICES.iter().position(|(name, _)| *name == id) {
                             pick_voice(app, voice);
@@ -950,7 +1036,23 @@ fn main() {
                     }
                 })
                 .build(app)?;
-            app.manage(Tray { icon: tray, voice, voices });
+            app.manage(Tray {
+                icon: tray,
+                voice,
+                voices,
+                #[cfg(target_os = "macos")]
+                update: MenuItemBuilder::with_id("update", UPDATE).build(app)?,
+                #[cfg(target_os = "macos")]
+                menu,
+            });
+            #[cfg(target_os = "macos")]
+            {
+                if std::env::args().any(|word| word == "updated") {
+                    say_by_icon(app.handle(), "Updated".into());
+                }
+                let looker = app.handle().clone();
+                std::thread::spawn(move || watch_for_updates(looker));
+            }
 
             app.handle().plugin(
                 tauri_plugin_global_shortcut::Builder::new()
