@@ -196,7 +196,7 @@ wake word. A sign at the bottom of the screen shows that it listens, and what it
 The first time, macOS asks whether Chalktalk may use the microphone.
 
 It hears everything around it, and decides for each sentence whether that was meant for it. In our tests it took
-more than 9 in 10 requests, and left more than 9 in 10 other sentences alone. When it leaves a request alone, say
+about 9 in 10 requests, and left more than 9 in 10 other sentences alone. When it leaves a request alone, say
 it again, or start with "Chalktalk". It works best when nobody else talks close by. Every sentence it hears is a small
 request to Claude, so turn it off for a long call or with the TV on. Unusual names come out spelled the way they
 sound. It is off after a restart or an update, and turns itself off when the screen locks. So far it only knows
