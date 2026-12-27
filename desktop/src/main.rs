@@ -30,6 +30,9 @@ const UPDATE: &str = "Update Chalktalk";
 /// knows the first two. The first speaks until another is picked.
 const VOICES: [(&str, &str); 3] = [("Hadley", "Hadley"), ("Easton", "Easton"), ("ElevenLabs", "ElevenLabs (lessons only)")];
 
+/// There is an update, and our icon says so.
+static NEWER: AtomicBool = AtomicBool::new(false);
+
 struct Tray {
     icon: TrayIcon,
     voice: Submenu<tauri::Wry>,
@@ -76,7 +79,9 @@ fn pick_voice(app: &AppHandle, voice: usize) {
         for (i, item) in tray.voices.iter().enumerate() {
             let _ = item.set_checked(i == voice);
         }
-        let _ = tray.icon.set_tooltip(Some(format!("Chalktalk · voice: {name}")));
+        if !NEWER.load(Ordering::SeqCst) {
+            let _ = tray.icon.set_tooltip(Some(format!("Chalktalk · voice: {name}")));
+        }
         #[cfg(target_os = "macos")]
         say_by_icon(app, format!("Voice: {name}"));
     }
@@ -723,7 +728,28 @@ fn start_helper() -> Option<Child> {
 #[cfg(target_os = "macos")]
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
-/// Looks for a newer version now and once a day, and puts the button in the menu when there is one.
+/// Puts a blue dot on our icon, so that an update shows without opening the menu.
+#[cfg(target_os = "macos")]
+fn add_dot(app: &AppHandle) {
+    let Some(icon) = app.default_window_icon() else { return };
+    let (width, mut rgba) = (icon.width() as usize, icon.rgba().to_vec());
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i % width) as f32 / width as f32, (i / width) as f32 / width as f32);
+        let from_middle = (x - 0.82).hypot(y - 0.18);
+        if from_middle < 0.17 {
+            pixel.copy_from_slice(&[10, 132, 255, 255]);
+        } else if from_middle < 0.24 {
+            // A gap around it, or it runs into the icon.
+            pixel[3] = 0;
+        }
+    }
+    let tray = &app.state::<Tray>().icon;
+    let _ = tray.set_icon(Some(tauri::image::Image::new_owned(rgba, icon.width(), icon.height())));
+    let _ = tray.set_tooltip(Some("Chalktalk · update available"));
+    NEWER.store(true, Ordering::SeqCst);
+}
+
+/// Looks for a newer version now and once a day. When there is one, the menu gets the button and our icon the dot.
 #[cfg(target_os = "macos")]
 fn watch_for_updates(app: AppHandle) {
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -736,6 +762,7 @@ fn watch_for_updates(app: AppHandle) {
                     let tray = app.state::<Tray>();
                     // Above Quit.
                     let _ = tray.menu.insert(&tray.update, tray.menu.items().map_or(0, |items| items.len() - 1));
+                    add_dot(&app);
                     return;
                 }
                 "current" => asked = Some(SystemTime::now()),
