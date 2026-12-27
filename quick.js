@@ -108,10 +108,10 @@
     await engine.catch(() => {});
     // On a call the others would hear it, and an app that types what they say would type it.
     if (!text || mine !== turn || window.__chalktalkHands?.taken()) return;
-    const line = { text, from: performance.now(), to: Infinity };
+    const line = { text, from: Infinity, to: Infinity };
     said.push(line);
     said.splice(0, said.length - 3);
-    await window.Chalktalk.say(`${BASE}/say?${K}`, text);
+    await window.Chalktalk.say(`${BASE}/say?${K}`, text, (wait) => (line.from = performance.now() + wait));
     line.to = performance.now();
   }
 

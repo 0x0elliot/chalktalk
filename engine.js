@@ -289,8 +289,9 @@
   let arrived = Promise.resolve();
   let quietAt = 0;
 
-  // Resolves to whether all of it was heard.
-  async function say(url, words) {
+  // Resolves to whether all of it was heard. begins: told in how many milliseconds the sound starts, once that's clear. On a
+  // busy computer it can take a while.
+  async function say(url, words, begins = () => {}) {
     speaker ??= new (global.AudioContext || global.webkitAudioContext)({ sampleRate: SPEECH_RATE });
     if (speaker.state === "suspended") speaker.resume().catch(() => {});
     if (!mouth) {
@@ -302,16 +303,17 @@
     }
     const [mine, before] = [mouth, arrived];
     const sound = fetch(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: words, signal: leave.signal });
-    arrived = play(sound, mine, before).catch(() => {});
+    arrived = play(sound, mine, before, begins).catch(() => {});
     await arrived;
     while (mine === mouth && speaker.currentTime < quietAt) await new Promise((r) => setTimeout(r, 40));
     return mine === mouth;
   }
 
-  async function play(sound, to, before) {
+  async function play(sound, to, before, begins) {
     const reader = (await sound).body.getReader();
     await before;
     let left = new Uint8Array(0);
+    let first = true;
     for (let next = await reader.read(); !next.done; next = await reader.read()) {
       const bytes = new Uint8Array(left.length + next.value.length);
       bytes.set(left);
@@ -326,6 +328,8 @@
       source.connect(to);
       // A short head start, so a piece that comes late leaves no gap.
       if (quietAt < speaker.currentTime) quietAt = speaker.currentTime + 0.08;
+      if (first) begins((quietAt - speaker.currentTime) * 1000);
+      first = false;
       source.start(quietAt);
       quietAt += piece.duration;
     }

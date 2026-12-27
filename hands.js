@@ -75,6 +75,7 @@
   let request = null;
   // The last thing that wasn't for us, and when that was. It may have been the start of something: { words, at }
   let begun = null;
+  const lately = () => (begun && performance.now() - begun.at < 20_000 ? begun.words : "");
   // What they said since quick mode's last picture.
   let between = [];
   // A question that waits for their answer: { question, choose, offer: whether it can also be answered later }
@@ -272,7 +273,16 @@
     }
     if (asked) {
       const { question, choose, offer } = asked;
-      const yes = stop ? false : decide(words, question);
+      // They may be talking to somebody. After a question there, a yes or a no answers that. After anything else, quick mode
+      // finds out who it's for.
+      const judging = work && work.judging;
+      const before = call != null ? "" : judging ? [request.words, ...between].join(" ") : lately();
+      if (!stop && /\?$/.test(before) && decide(words, "") !== null) {
+        if (judging) request.words += ` ${words}`;
+        else begun = { words: `${before} ${words}`, at: performance.now() };
+        return;
+      }
+      const yes = stop ? false : before ? null : decide(words, question);
       // Anything but a yes or a no to an offer is a sentence like any other.
       if (yes !== null || !offer) {
         if (yes === null) between.push(words);
@@ -324,7 +334,7 @@
   }
 
   // sure: it was for us, with or without our name in it.
-  async function begin(heard, sentence, { sure = false, before = begun && performance.now() - begun.at < 20_000 ? begun.words : "", grown = false } = {}) {
+  async function begin(heard, sentence, { sure = false, before = lately(), grown = false } = {}) {
     const words = called(heard) || heard;
     sure ||= words !== heard;
     const mine = (request = { sentence, words, before, again: (longer) => begin(longer, sentence, { sure, before, grown: true }) });

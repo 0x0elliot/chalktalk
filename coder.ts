@@ -97,7 +97,9 @@ export class Coder {
   // Where it may write without a yes: its lessons, and what Claude Code remembers for it.
   private own = [`${DESK}/`];
   // What it works on or last did: what they said, since when, which offer was open then, and whether that was a yes to it.
-  private job = { ask: "", since: 0, offer: "", agreed: false };
+  // When that wasn't plain, asked is the message in which it first tried to go on, and was asked to think about it.
+  private job = { ask: "", since: 0, offer: "", agreed: false, asked: "" };
+  private message = "";
   private working = false;
   // The last question it ended with that they haven't said yes to. They may ask something else in between.
   private offer = "";
@@ -122,7 +124,9 @@ export class Coder {
     const ask = note.note ?? "";
     const first = !this.id || Date.now() - this.me.postedAt > PAUSE_MS;
     if (first) [this.id, this.offer] = ["", ""];
-    const job = (this.job = { ask, since: Date.now(), offer: this.offer, agreed: this.offer !== "" && agrees(ask, this.offer) });
+    // With other talk just before, a yes may have been for somebody else.
+    const plain = !ask.includes("(Just before that: ");
+    const job = (this.job = { ask, since: Date.now(), offer: this.offer, agreed: plain && this.offer !== "" && agrees(ask, this.offer), asked: "" });
     this.working = true;
     if (first) this.places = await projects();
     if (this.proc) first && this.write("/clear");
@@ -168,6 +172,7 @@ export class Coder {
     if (event.type === "conversation_reset") this.clearing = true;
     // What one of its own helpers does is not worth telling.
     if (event.type === "assistant" && !event.parent_tool_use_id) {
+      this.message = event.message.id;
       // It can go on by itself, when something it had left running is done.
       if (!this.working) {
         Object.assign(this.me, { thinkingSince: Date.now(), waiter: null });
@@ -204,13 +209,16 @@ export class Coder {
 
   // Claude Code asks this before it does one of ASKS, or something it finds risky itself.
   may({ tool_name: tool, tool_input: { file_path: file = "", command = "" } }: Call) {
-    const { ask, offer, agreed } = this.job;
+    const { job } = this;
+    // It has read what we asked since then. In the same message it can't have.
+    if (job.asked && job.asked !== this.message) job.agreed = true;
+    const { ask, offer, agreed } = job;
     const fine = tool === "Bash" ? /\bg(it|h)\b/.test(command) && FAR.every(([far, named]) => !far.test(command) || (agreed && named.test(`${offer} ${ask}`))) : ASKS.includes(tool) && (agreed || this.own.some((folder) => resolve(file).startsWith(folder)));
     const decision = fine ? { behavior: "allow" } : { behavior: "deny", message: NOT_YET };
     // Nobody can list all the ways to say yes. So it has to hold their words against its question first, and can then go on.
     if (!fine && offer && !agreed) {
-      decision.message = `You asked them: "${offer}" They said: "${ask}" If that is a yes, do this again. If it isn't: ${NOT_YET}`;
-      this.job.agreed = true;
+      decision.message = `You asked them: "${offer}" They said: "${ask}" If that is a yes to your question, and not to somebody next to them, do this again. If it isn't: ${NOT_YET}`;
+      job.asked = this.message;
     }
     return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision } };
   }
