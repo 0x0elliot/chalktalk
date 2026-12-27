@@ -94,6 +94,9 @@
   });
   sign.append(css, dot, label, shut);
 
+  // What they said, or the end of it.
+  const quoted = (words, most) => `“${words.length > most ? `…${words.slice(2 - most).replace(/^\S*\s+/, "")}` : words}”`;
+
   // Shows these words for as long as it takes to read them.
   let note = "";
   let reading = 0;
@@ -212,8 +215,7 @@
       else if (stop) SCREEN.done();
       return;
     }
-    const heard = spelled(last.words);
-    show(`“${heard.length > 90 ? `…${heard.slice(-88)}` : heard}”`);
+    show(quoted(spelled(last.words), 90));
     if (JUST_NAME.test(plain(last.words))) return greet();
     const call = called(last.words);
     const [quick, point] = [window.__chalktalkQuick, window.__sketchPoint];
@@ -325,7 +327,7 @@
       if (!request) return;
       request.left = true;
       begun = { words: `${request.before || ""} ${request.words}`.trim().slice(-200), at: performance.now() };
-      if (waiting) show(`“${request.words.length > 60 ? `…${request.words.slice(-58)}` : request.words}” If that was for me, start with “Navi”.`);
+      if (waiting) show(`${quoted(request.words, 60)} If that was for me, start with “Navi”.`);
     },
     // Quick mode is done. If they said something else at the very end, that's next.
     free() {
