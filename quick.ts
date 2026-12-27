@@ -115,6 +115,27 @@ export function readMove(reply: string): Move {
   return move;
 }
 
+// The helper is often started from inside a Claude Code session. What that one leaves in the environment would make a new
+// process think it is part of it.
+export const alone = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^CLAUDE(CODE$|_PID$|_EFFORT$|_CODE_(ENTRYPOINT|EXECPATH|SESSION|CHILD|MESSAGING|TASK_LIST|STARTER|SSE))/.test(name)));
+
+// Claude Code writes one event a line.
+export async function* events(output: ReadableStream<Uint8Array>): AsyncGenerator<any> {
+  const decoder = new TextDecoder();
+  let rest = "";
+  for await (const chunk of output) {
+    rest += decoder.decode(chunk, { stream: true });
+    for (let i = rest.indexOf("\n"); i >= 0; i = rest.indexOf("\n")) {
+      const line = rest.slice(0, i);
+      rest = rest.slice(i + 1);
+      try {
+        yield JSON.parse(line);
+      } catch {}
+    }
+  }
+}
+
 type Turn = { text: string; at: number; answered: boolean; question: boolean; answer: (text: string) => void; fail: (error: Error) => void; over: () => void };
 
 // Answers take one to three seconds. Now and then one never starts, and a minute can go by.
@@ -128,29 +149,16 @@ class Eye {
   alive = true;
 
   constructor(command: string) {
-    // The helper is often started from inside a Claude Code session; these would make the new
-    // process think it is part of that one.
-    const env = { ...process.env };
-    delete env.CLAUDECODE;
-    delete env.CLAUDE_CODE_ENTRYPOINT;
     this.proc = Bun.spawn(
       [command, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
         "--model", MODEL, "--effort", "low", "--system-prompt", PROMPT, "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"],
-      { stdin: "pipe", stdout: "pipe", stderr: "pipe", env, cwd: homedir() },
+      { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: alone(), cwd: homedir() },
     );
     this.read();
   }
 
   private async read(): Promise<void> {
-    const decoder = new TextDecoder();
-    let rest = "";
-    for await (const chunk of this.proc.stdout) {
-      rest += decoder.decode(chunk, { stream: true });
-      for (let i = rest.indexOf("\n"); i >= 0; i = rest.indexOf("\n")) {
-        this.hear(rest.slice(0, i));
-        rest = rest.slice(i + 1);
-      }
-    }
+    for await (const event of events(this.proc.stdout)) this.hear(event);
     this.alive = false;
     const why = (await new Response(this.proc.stderr).text()).trim().split("\n")[0];
     this.turn?.fail(new Error(why || "Claude Code closed"));
@@ -158,15 +166,9 @@ class Eye {
     this.turn = null;
   }
 
-  private hear(line: string): void {
+  private hear(event: any): void {
     const turn = this.turn;
-    if (!turn || !line.trim()) return;
-    let event;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      return;
-    }
+    if (!turn) return;
     if (event.type === "stream_event") {
       const { type, delta } = event.event;
       if (delta?.type === "text_delta") turn.text += delta.text;
@@ -275,6 +277,10 @@ function named(known: Map<string, string>, text: string): string[] {
 }
 const openable = (names: string[]) => `Apps on this Mac with such a name: ${names.join(", ")}. So you have one more move, which opens an app or brings it to the front:\nAPP "${names[0]}"\nIt is only for that very app. If they want a different one, SAY you can't find it. What they want on the screen in front of them, you do as always.`;
 
+// It keeps nothing for later, and still says "Got it, I won't touch that folder". Its other half has a memory.
+const LATER = /\b(?:remember|forget|remind|reminder|never|always|from now on|next time|in (?:the )?future|keep in mind|make a note|call me|i (?:prefer|like|want you)|(?:told|asked) you|(?:know|remember) about me)\b/i;
+const KEEPS = "You keep nothing for later, but your other half does. If they want something remembered or forgotten, a reminder, or a rule that you stick to from now on, or ask you about one of these, your move is PASS.";
+
 // Something they said lately, and the answer. There is none if it wasn't for us, or was dropped for something newer.
 type Said = { at: number; ask: string; before?: string; heard?: string; say?: string };
 const whole = ({ ask, before, heard }: Said) => ask + (before ? ` (And just before that: ${before})` : "") + (heard ? ` Then the microphone heard:${heard}` : "");
@@ -283,6 +289,8 @@ export class Quick {
   private command = Bun.which("claude");
   private eye: Eye | null = null;
   private past: Said[] = [];
+  // The last picture.
+  seen = "";
 
   get on(): boolean {
     return Boolean(this.command);
@@ -301,7 +309,13 @@ export class Quick {
     this.eye.ask([{ type: "text", text: "No picture yet. Reply with SAY, then: Ready." }]).catch(() => {});
   }
 
+  // What the other half answered, or they couldn't come back to it: "Yes, do that."
+  learn(ask: string, say: string): void {
+    this.past.push({ at: Date.now(), ask, say });
+  }
+
   async look({ image, ask, did, circled, app, window, overheard, before, first, called, grown, heard }: Look): Promise<Move> {
+    this.seen = image;
     // Asking again gets a new process, not a place in the queue behind the stuck one.
     if (ask != null && this.eye?.stuck) this.eye.close();
     this.ready();
@@ -310,6 +324,7 @@ export class Quick {
     const known = await apps();
     const names = named(known, ask != null ? `${before ?? ""} ${ask}` : (heard ?? ""));
     if (names.length) words.push(openable(names));
+    if (ask != null && LATER.test(ask)) words.push(`${overheard ? "Only if this is clearly said to you, and not to somebody else: " : ""}${KEEPS}`);
     if (ask != null) {
       eye.drop();
       // Every request starts clean: old pictures slow it down, and a refusal makes it timid about

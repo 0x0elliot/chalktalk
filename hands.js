@@ -43,17 +43,20 @@
 
   // Out loud, a yes presses something final. So it has to be plain: "yes", or the question's own verb, and besides that
   // only words from the question and these. Answers true, false, or null when they said something else.
-  const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|do it|go|absolutely|definitely|of course|please do|that s (right|fine|good|correct)|looks (good|right|fine))\b/;
-  const NO = /\b(no|nope|nah|not|don t|never|stop|wait|cancel|hold)\b/;
-  const SMALL = "yes yeah yep yup sure ok okay do go ahead on for it absolutely definitely of course please that s right fine good correct looks no nope nah not don t never mind stop wait cancel hold yet now just and then the to them him her thanks thank you oh".split(" ");
+  const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|do (it|that)|go|absolutely|definitely|of course|please do|that s (right|fine|good|correct)|looks (good|right|fine))\b/;
+  const NO = /\b(no|nope|nah|not|don t|never|stop|wait|cancel|hold|leave)\b/;
+  const SMALL = "yes yeah yep yup sure ok okay do go ahead on for it absolutely definitely of course please that s right fine good correct looks alright all great perfect cool well no nope nah not don t never mind stop wait cancel hold leave yet now just and then the to them him her thanks thank you oh".split(" ");
+  // The Mac writes "2" and "1st".
+  const NUMBERS = { 1: "one", 2: "two", 3: "three", "1st": "first", "2nd": "second", "3rd": "third" };
+  const spoken = (text) => plain(text).split(" ").map((word) => NUMBERS[word] ?? word);
   function decide(sentence, question) {
     const words = sentence.replace(new RegExp(`(^|[\\s,]+)${NAME}\\b[\\s,.?!]*`, "gi"), " ").trim();
-    const said = plain(words).split(" ");
-    const known = new Set([...SMALL, ...plain(question).split(" ")]);
+    const said = spoken(words);
+    const known = new Set([...SMALL, ...spoken(question)]);
     if (/\?\s*$/.test(words) || !said.every((word) => known.has(word))) return null;
     if (NO.test(said.join(" "))) return false;
     const verbs = [...question.toLowerCase().matchAll(/(?:^|[.!?]\s+|\s["“])(\p{L}+)/gu)].map((found) => found[1]);
-    return YES.test(said.join(" ")) || verbs.includes(said.find((word) => !["and", "then", "just", "please", "now"].includes(word))) || null;
+    return YES.test(said.join(" ")) || verbs.includes(said.find((word) => !SMALL.includes(word))) || null;
   }
 
   let on = false;
@@ -66,7 +69,7 @@
   // When they said our name and nothing else. What comes next is for us too.
   let calledAt = -Infinity;
   let problem = "";
-  // The name of the coding session that listens, if one does.
+  // What the slow half goes by: a coding session that listens, or a Claude Code of our own.
   let agent = "";
   // What quick mode works on or last did: { sentence: which one asked for it, words, again(the sentence, grown) }
   let request = null;
@@ -74,12 +77,13 @@
   let begun = null;
   // What they said since quick mode's last picture.
   let between = [];
-  // A question that waits for their answer: { question, choose }
+  // A question that waits for their answer: { question, choose, offer: whether it can also be answered later }
   let asked = null;
   // Said before the circle it's about was finished: { point, words, sentence }
   let held = null;
-  // How far the coding session is with what we gave it.
+  // How far the slow half is with what we gave it, and whether that is our own.
   let session = "";
+  let own = false;
   // Whether the sign already said how to start.
   let hinted = false;
 
@@ -257,8 +261,8 @@
     const work = window.__chalktalkQuick && window.__chalktalkQuick.work();
     // The sentence that asked for it goes on, and nothing has been done yet.
     const grows = request && request.sentence === sentence && !(work && work.told.length);
-    // What it heard shows while it works for them or asks them something. Talk among others is nothing to read.
-    if (!stop && (asked || (work && !work.judging && !grows))) show(quoted(spelled(last.words), 90));
+    // What it heard shows while it works for them or waits for a yes. Talk among others is nothing to read.
+    if (!stop && ((asked && !asked.offer) || (work && !work.judging && !grows))) show(quoted(spelled(last.words), 90));
     if (JUST_NAME.test(plain(last.words))) return greet();
     const call = called(last.words);
     const point = window.__sketchPoint;
@@ -267,13 +271,21 @@
       return circled();
     }
     if (asked) {
-      const { question, choose } = asked;
+      const { question, choose, offer } = asked;
       const yes = stop ? false : decide(words, question);
-      if (yes === null) between.push(words);
-      return choose(yes ?? "other");
+      // Anything but a yes or a no to an offer is a sentence like any other.
+      if (yes !== null || !offer) {
+        if (yes === null) between.push(words);
+        return choose(yes ?? "other");
+      }
     }
     if (stop) {
       [request, between] = [null, []];
+      // What goes on in the background stops when they say our name with it. A "stop" can be for anybody.
+      if (own && session && call != null) {
+        fetch(`${BASE}/stop`, { method: "POST" });
+        show("Stopped.");
+      }
       return SCREEN.done();
     }
     if (grows) {
@@ -316,7 +328,9 @@
     const words = called(heard) || heard;
     sure ||= words !== heard;
     const mine = (request = { sentence, words, before, again: (longer) => begin(longer, sentence, { sure, before, grown: true }) });
-    [asked, begun, between, calledAt] = [null, null, [], -Infinity];
+    // An offer stays up until it's clear that this is for us.
+    if (asked && !asked.offer) asked = null;
+    [begun, between, calledAt] = [null, [], -Infinity];
     if (sure) waiting = 0;
     const first = waiting && Math.ceil((performance.now() - waiting) / 1000);
     who().catch(() => {});
@@ -334,14 +348,14 @@
     load("point.js");
   }
 
-  // Whether Claude Code is there at all, and who listens there.
+  // Whether Claude Code is there at all, and who the slow half is.
   async function who() {
     const status = await (await fetch(`${BASE}/status?tab=screen`)).json();
-    agent = (status.sessions || []).some((session) => session.state !== "away") ? status.agent || "Claude" : "";
+    agent = status.agent;
     return status.quick;
   }
 
-  // A coding session has what they asked. The dot turns for as long as it works, and the answer opens by itself.
+  // The slow half has what they asked. The dot turns for as long as it works, and the answer opens by itself.
   let follows = 0;
   async function follow() {
     const mine = ++follows;
@@ -353,6 +367,7 @@
       if (now?.claude === "thinking") begun = true;
       else if (begun || now?.claude !== "listening") break;
       session = `${now.agent} is on it${now.doing ? `: ${now.doing}` : ""}`;
+      own = now.own;
       // It can say a few words before the real answer.
       if (now.reply && now.reply !== reply) show((reply = now.reply));
       draw();
@@ -369,6 +384,7 @@
     circled,
     close,
     taken: () => taken,
+    talking: () => talking,
     follow,
     // Where the pointer is.
     over(x, y) {
@@ -391,8 +407,8 @@
       return between.length > 0;
     },
     // Lets them answer a question out loud. After half a minute, a "yes" would be for somebody else.
-    ask(question, choose) {
-      const mine = (asked = question && { question, choose });
+    ask(question, choose, offer = false) {
+      const mine = (asked = question && { question, choose, offer });
       if (mine) setTimeout(() => mine === asked && choose(false), 30_000);
     },
     // It wasn't for us. In their first minute, they may still be finding out how this works. Later it would only be in

@@ -322,7 +322,7 @@
   let pill = null;
   let pillBody = null;
   let waiting = true;
-  function showPill(color, text, plan = [], step = 0, reply = "") {
+  function showPill(color, text, plan = [], step = 0, reply = "", own = false) {
     if (!pill) {
       pill = document.createElement("div");
       pill.style.cssText =
@@ -376,6 +376,19 @@
     const words = document.createElement("span");
     words.textContent = text;
     head.append(dot, words);
+    // A session of theirs is stopped where it runs. Our own runs nowhere they can see.
+    if (own) {
+      const halt = document.createElement("button");
+      halt.type = "button";
+      halt.textContent = "Stop";
+      halt.style.cssText = "font:inherit;margin-left:auto;padding:1px 10px;border-radius:999px;border:1px solid #fff5;background:transparent;color:#fff;cursor:pointer";
+      halt.addEventListener("click", (e) => {
+        e.stopPropagation();
+        fetch("http://127.0.0.1:47321/stop", { method: "POST" });
+        SCREEN.done();
+      });
+      head.append(halt);
+    }
     pillBody.append(head);
   }
 
@@ -413,7 +426,7 @@
         if (s.claude === "thinking") {
           const secs = Math.round((Date.now() - s.since) / 1000);
           const clock = `${secs >= 60 ? `${Math.floor(secs / 60)}m ` : ""}${secs % 60}s`;
-          showPill("#EF9F27", s.plan && s.plan.length ? `${who()} is thinking · ${clock}` : `${who()} is thinking${s.doing ? ` · ${s.doing}` : ""} · ${clock}`, s.plan || [], s.step || 0, s.reply || "");
+          showPill("#EF9F27", s.plan && s.plan.length ? `${who()} is thinking · ${clock}` : `${who()} is thinking${s.doing ? ` · ${s.doing}` : ""} · ${clock}`, s.plan || [], s.step || 0, s.reply || "", s.own);
         } else if (s.claude === "listening") showPill("#1D9E75", `${who()} is listening · your note is queued`);
         else if (SCREEN) return over(`${who()} stopped without an answer for your screen. Look in its session.`);
         else if (pill) {
@@ -427,6 +440,12 @@
         showPill("#E24B4A", "Chalktalk is off · your note is on your clipboard");
         again(3000);
       });
+  }
+
+  // The box on the right shows how far it is, until the answer is there.
+  function follow() {
+    waiting = true;
+    waitForLesson(Date.now() + 60 * 60 * 1000);
   }
 
   // A line at the bottom, for as long as it takes to read it.
@@ -508,10 +527,10 @@
       .then((s) => {
         if (s.deliveredTo) window.__sketchSession = s.deliveredTo;
         if (s.agent) agent = s.agent;
-        if (SAID) return s.deliveredTo ? window.__chalktalkHands?.follow() : window.__chalktalkHands?.show(`No ${who()} session is listening.`);
+        if (SAID) return window.__chalktalkHands?.follow();
         if (s.deliveredTo) tell(`${who()} is thinking. The answer will show here.`);
         else over(`Saved. No ${who()} session is listening; paste "${LISTEN}" into one and it picks this up.`);
-        if (s.deliveredTo || !SCREEN) waitForLesson(Date.now() + 60 * 60 * 1000);
+        if (s.deliveredTo || !SCREEN) follow();
       })
       .catch(() => (SAID ? window.__chalktalkHands?.show("Chalktalk is off, so nobody got that.") : over(`Chalktalk is off. Your note is on your clipboard: paste it into ${who()}.`)));
   }
@@ -525,7 +544,7 @@
         ask: state.note || "What is this?",
         circled: state.bbox,
         grown,
-        agent: () => (sessions.length ? who() : ""),
+        agent: who,
         handOver: hand,
       });
     });
@@ -671,6 +690,6 @@
     return "drawing layer removed";
   }
 
-  window.__sketchPoint = { active: true, wait, stop, result, say, open: () => state.status === "drawing" || state.status === "talking" };
+  window.__sketchPoint = { active: true, wait, stop, result, say, follow, open: () => state.status === "drawing" || state.status === "talking" };
   return "drawing layer on";
 })();

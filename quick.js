@@ -10,6 +10,8 @@
   const SCREEN = window.__chalktalkScreen || null;
   const RED = "#E24B4A";
   const HOLD_MS = 3000;
+  // For a word on the way, such as "On it." What comes next would have to wait for it.
+  const BRIEF_MS = 800;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // The model says with every press whether it's final, and they are asked first if it is. It misjudges
@@ -216,12 +218,14 @@
 
   // The last thing said stays up while it's spoken and a little after, or for as long as the pointer
   // is on it. The hotkey asks again meanwhile.
-  async function finish(mine, text, spot, buttons = [], silent = false) {
+  let held = HOLD_MS;
+  async function finish(mine, text, spot, buttons = [], silent = false, hold = HOLD_MS) {
     work = null;
+    held = hold;
     show(text, spot, { buttons });
     if (SCREEN) SCREEN.rest(true);
     await Promise.all([silent || aloud(text), sleep(text.length * 45)]);
-    await sleep(HOLD_MS);
+    await sleep(hold);
     while (mine === turn && (SCREEN ? SCREEN.over(bubble) : bubble.matches(":hover"))) await sleep(300);
     if (mine !== turn) return;
     bubble.style.opacity = "0";
@@ -243,11 +247,11 @@
     work = null;
     window.__chalktalkHands?.left();
     if (window.__chalktalkWaiting) return;
-    if (root.isConnected) await sleep(HOLD_MS);
+    if (root.isConnected) await sleep(held);
     if (mine === turn) close();
   }
 
-  // q: { ask, circled, agent() -> the listening session's model or "", handOver(what was already said and done) }
+  // q: { ask, circled, agent() -> what the other half goes by, handOver(what was already said and done) }
   // Hands-free also { spoken: no box was open, overheard: it may not be for us, so nothing shows until that's clear,
   // before: what was heard just before, grown: it's the last question again, now that their sentence is longer,
   // first: how many seconds ago hands-free went on, if nothing was for us yet }
@@ -263,8 +267,8 @@
       clear();
       q.handOver(told);
     };
-    const ask = () => (q.agent() ? [button(`Ask ${q.agent()}`, false, over)] : []);
-    const more = () => (q.agent() ? [button(`More from ${q.agent()}`, false, over)] : []);
+    const ask = () => [button(`Ask ${q.agent()}`, false, over)];
+    const more = () => [button(`More from ${q.agent()}`, false, over)];
     if (!doing.judging) {
       show(q.ask, null, { busy: true });
       SCREEN.rest(false);
@@ -319,8 +323,6 @@
           const more = await hands.quiet();
           if (!going()) return;
           if (move.move === "ignore" && !more && (doing.judging || ignored)) return leave(mine);
-          // It only guessed that this was for it, and it can't help anyway. Then it doesn't speak up.
-          if (move.move === "pass" && doing.judging && !q.agent() && (!more || listened)) return leave(mine);
           ignored = move.move === "ignore";
           if (ignored || (more && !listened)) {
             [did, acted, listened] = [ignored ? "That was for somebody else." : "That move wasn't made, because they were talking.", false, true];
@@ -334,6 +336,7 @@
           if (hands.taken() && !["say", "show", "done"].includes(move.move)) return finish(mine, "Another app has the microphone, so I stopped.", null, [], true);
           if (doing.judging) {
             doing.judging = false;
+            hands.ask(null);
             if (window.__chalktalkWaiting) window.__chalktalkWaiting();
             window.__chalktalkWaiting = null;
             wipe();
@@ -344,13 +347,13 @@
         const say = move.say || name;
 
         if (move.move === "pass") {
+          const say = "Let me look into it.";
           if (q.spoken) {
-            if (!q.agent()) return finish(mine, "That one needs a coding session, and none is listening.", null);
             q.handOver(told);
-            return finish(mine, "Let me look into it.", null);
+            return finish(mine, say, null, [], false, BRIEF_MS);
           }
           clear();
-          speak(q.agent() ? "Let me look into it." : "That one needs your coding session, and none is listening.");
+          speak(say);
           return q.handOver(told);
         }
         if (move.move === "wait") {
@@ -386,11 +389,10 @@
           told.push(`Pointed at "${name}" and said: ${say}`);
           if (move.move === "show") return finish(mine, say, spot, more());
           if (q.spoken) {
-            if (!q.agent()) return finish(mine, `${say} The rest needs a coding session, and none is listening.`, spot);
             q.handOver(told);
             return finish(mine, say, spot);
           }
-          show(say, spot, { busy: Boolean(q.agent()) });
+          show(say, spot, { busy: true });
           speak(say);
           work = null;
           return q.handOver(told);
@@ -493,12 +495,34 @@
     }
   }
 
-  // A session's short answer: { say, box? }, with box in this window's coordinates.
-  function play({ say, box }) {
+  // A session's short answer: { say, box?, offer? }, with box in this window's coordinates, and as an offer the question at
+  // its end, which they can say yes to now or later.
+  async function play({ say, box, offer }) {
     clear();
+    const mine = turn;
+    const hands = window.__chalktalkHands;
     if (SCREEN) SCREEN.giveBack();
-    if (window.__chalktalkHands) window.__chalktalkHands.show("");
-    return finish(turn, say, box ? ring({ label: box }) : null);
+    if (hands) hands.show("");
+    const spot = box ? ring({ label: box }) : null;
+    const buttons = offer ? [button("Yes", true, agree), button("No", false, close)] : [];
+    show(say, spot, { buttons });
+    // They may be talking to somebody. Should they go on for long, it isn't said out loud.
+    if (hands) await hands.quiet();
+    if (mine !== turn) return;
+    // Without the "Shall I", so that it begins with what it would do. What comes before the question is no part of it:
+    // somebody who repeats that hasn't said yes.
+    if (hands && offer) hands.ask(offer.replace(/^.*?\b(?:i|to) /i, ""), (yes) => (yes ? agree() : close()), true);
+    return finish(mine, say, spot, buttons, Boolean(hands && hands.talking()), offer ? 20_000 : HOLD_MS);
+  }
+
+  async function agree() {
+    const note = { kind: "answer", note: "Yes.", to: window.__sketchSession, tab: window.__sketchTab };
+    await fetch(`${BASE}/point?${K}`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(note) });
+    clear();
+    const hands = window.__chalktalkHands;
+    (hands || window.__sketchPoint).follow();
+    // Without hands-free, the box that shows how far it is stays up.
+    return hands ? finish(turn, "On it.", null, [], false, BRIEF_MS) : speak("On it.");
   }
 
   addEventListener("pagehide", clear);

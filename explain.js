@@ -85,7 +85,7 @@
         hit = resolve(lesson.answer);
       }
       const box = hit && hit.rects[0];
-      return window.__chalktalkQuick.play({ say: lesson.answer.say, box: box && { left: box.left, top: box.top, right: box.right, bottom: box.bottom } });
+      return window.__chalktalkQuick.play({ say: lesson.answer.say, offer: lesson.answer.offer, box: box && { left: box.left, top: box.top, right: box.right, bottom: box.bottom } });
     }
     await load("/engine.js");
     window.CHALKTALK_THREE = `${BASE}/three.js`;

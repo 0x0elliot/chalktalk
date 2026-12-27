@@ -145,6 +145,8 @@ async function bundle(): Promise<void> {
     NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
     // macOS shows this when it asks for the microphone, which it does when hands-free is first turned on.
     NSMicrophoneUsageDescription: "Hands-free listens for what you want Chalktalk to do. Your Mac turns it into words itself, and no sound leaves it.",
+    // And these when it first looks into a project that is in one of these folders.
+    ...Object.fromEntries(["Documents", "Desktop", "Downloads"].map((folder) => [`NS${folder}FolderUsageDescription`, "Chalktalk looks into your projects and files here when you ask about them, and changes nothing before you say yes."])),
   });
   await cp(BINARY, inside(MADE));
   await cp(join(PROJECT, "icons", "icon.icns"), join(MADE, "Contents", "Resources", "icon.icns"));

@@ -16,7 +16,7 @@ Use its absolute path in every command, so the skill works from any folder and a
 Files: `check.ts` lints a lesson in 20 ms, `bench.ts` times the loop, `engine.js` draws (boxes, arrows, logos, thought bubbles,
 code with circled lines). `point.js` is the layer that lets the user circle something on a live page. `listen.ts` runs the local helper and the
 waiter that wakes you. `quick.ts` and `quick.js` are the fast half, which answers short questions before
-they reach you. `hands.js` and `desktop/ears.swift` are hands-free, where the user just talks. `explain.js` plays a lesson back on their page. `voice.ts` is the voice, and
+they reach you. `coder.ts` is a Claude Code that the helper starts itself when no session listens. `hands.js` and `desktop/ears.swift` are hands-free, where the user just talks. `explain.js` plays a lesson back on their page. `voice.ts` is the voice, and
 `narrate.ts` records a lesson with it. `bookmarklet.ts` makes the bookmark. `page.html` is a full-page
 fallback for drawing over an image. Read the ones you need before the first lesson of a session.
 
@@ -158,6 +158,8 @@ Speed matters: the user is waiting at the screen. No fixed waits, no polling.
    settle, and does simple clicks, in a second or two, without waking you. You get what it can't settle:
    code, logs, accounts, reasons, real work and lessons. Then the note carries `already`, a list of what
    it said and did a moment ago. The user has seen all of that, so carry on from there and don't repeat it.
+   With no session listening, all this goes to a Claude Code that the helper starts itself. `/chalktalk listen`
+   is still worth it when the user wants the answers from a session that already knows their work.
 3. Tell the user: "Listening. Click Chalktalk, circle it, press Enter, talk, then Cmd+Enter." If they
    have no bookmark yet, point them to the README, or run `bun <skill-dir>/bookmarklet.ts <dir>` and open
    the page it writes so they can drag the button to their bookmarks bar.

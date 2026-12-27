@@ -134,8 +134,8 @@ pass through to your apps everywhere except on its own boxes.
    it starts in a second. By hand: `bun ~/chalktalk/desktop.ts start` (also `stop`, `update`, `rebuild`,
    `status`).
    On a Mac this makes a real app, `~/Applications/Chalktalk.app`, which lives in the menu bar. It keeps
-   running when you close your coding session, and quick answers work without one. You can move it to the
-   Mac's main Applications folder, but not elsewhere: it couldn't update there.
+   running when you close your coding session, and answers without one. You can move it to the Mac's main
+   Applications folder, but not elsewhere: it couldn't update there.
 3. On a Mac, allow it when macOS asks: **Accessibility**, so it can click and type for you, then
    **Screen Recording**, so it can see what you circled. After the second one macOS offers to quit and
    reopen Chalktalk: let it. If its icon isn't back in the menu bar after a few seconds, open Chalktalk from
@@ -163,13 +163,13 @@ second or two:
 - **"Where do I change my password?"** It rings the right menu item and says so.
 - **"Turn on quiet hours."** It flips the switch, presses Save, and tells you when it's on.
 - **"Tell Maya I'm on my way."** It types the message, then asks before it sends.
-- **"Why does our code send two emails?"** The screen can't answer that, so it goes to your coding session,
-  with a note of what was already said and done.
+- **"Why does our code send two emails?"** The screen can't answer that. It says "Let me look into it" and does:
+  see the next part.
 
 You don't pick a mode; it goes by what you say. On a longer job, each click and the look that follows take
-a second or two. Stop it with ✕ or the hotkey. Once an answer is up, or a question is waiting for your
-session, the hotkey asks the next question. If a session is listening, an answer also has a **More from**
-button that passes the same question on.
+a second or two. Stop it with ✕ or the hotkey. Once an answer is up, or while it looks into something, the
+hotkey asks the next question. An answer also has a **More from** button that has it look deeper into the same
+question.
 
 It asks before a press that can't be put back, spends money or reaches other people, it leaves paying to
 you, and it won't type into a password box. It judges each press itself and can get one wrong: of 80 test
@@ -177,6 +177,29 @@ buttons it should ask about, it pressed 7 without asking, all small things such 
 needs the `claude` command, signed in; without it, every question goes to your session as before. While the
 desktop app runs, it keeps one Claude process open so that answers start at once. So far it has only been
 tried on a Mac.
+
+## Your code, and real work
+
+What the screen can't answer goes to your coding session, with a note of what was already said and done. If no
+session is listening, Chalktalk starts Claude Code itself, in the background:
+
+- **"Why does our code send two emails?"** It finds the project among the folders you use Claude Code in, reads the
+  code, runs the tests if that helps, and says why. A small question takes about ten seconds.
+- **"Fix that."** It finds out what to change, and then asks: "Shall I take out the first one and run the tests?" Press
+  **Yes**, or come back to it later with "yes, do that". It does the whole job, and tells you when it's done.
+- **"Draw me how an order goes through."** It draws a lesson, which takes a minute or two.
+- **"Remember that I like short commit messages."** It writes that down for next time.
+- **Stop**, in the box on the right, ends it.
+
+Until you've said yes, Claude Code itself blocks its editing tools, commits and pushes, whatever it was told. Everything
+else runs without asking, such as tests, a build, or an outright order like "make a new branch". Claude Code's
+[auto mode](https://code.claude.com/docs/en/permission-modes) checks those commands and blocks risky ones. A command can
+change a file too. It is told never to do that, but that is a rule it follows, not a lock.
+
+It is your own Claude Code, with your sign-in and plan, your CLAUDE.md and your skills, but without your connectors
+(MCP servers), which would make it start slower and use more of your plan. Once started, it stays open, so the next
+answer comes sooner. It remembers what you talked about until you've been quiet for an hour. On a Mac, macOS asks once
+before it looks into a project in your Documents, Desktop or Downloads folder.
 
 ## Hands-free
 
@@ -188,13 +211,15 @@ up when there is something to read, and when you rest the pointer on it.
 - **"Navi?"** It says "Yes?", and what you say next is for it.
 - **"Open Spotify."** It opens the app.
 - **"Navi, turn on quiet hours."** Everything above works out loud.
-- **"Why does our code send two emails?"** Your coding session works on that while you carry on, and the answer
-  opens by itself. This needs a session that is listening.
+- **"Navi, why does our code send two emails?"** It works on that while you carry on. The dot turns, and the answer
+  opens by itself.
 - **"Actually, make it monthly."** You can talk while it works or speaks. It goes quiet, listens, and goes on
   from there.
-- **"Yes."** or **"No."** answers it when it asks before a final press. After half a minute without an answer it
-  drops the question. It can't tell voices apart, so a "yes" from somebody next to you counts too.
-- **"Stop."** ends what it is doing. So does moving the mouse or typing.
+- **"Yes."** or **"No."** answers it when it asks before a final press, or before it changes your files. After half a
+  minute without an answer it drops the question. For your files you can still say "Navi, yes, do that" later. It can't
+  tell voices apart, so a "yes" from somebody next to you counts too.
+- **"Stop."** ends what it is doing. So does moving the mouse or typing. What it looks into in the background only
+  stops when you say **"Navi, stop."**
 - **"Stop listening."** turns hands-free off, and so does ⌃⌥H.
 - Circle something with ⌃⌥C, and say your question instead of typing it.
 - In a lesson, "next", "go back", "pause", "go on" and "stop" do what the buttons do.
@@ -217,7 +242,7 @@ after a restart or an update, and turns itself off when the screen locks. So far
 2. Circle what you mean, or press Enter without circling to ask about the whole page.
 3. Talk or type your question in the box (dictation apps type straight in), then press Cmd+Enter.
    Esc closes the box without sending.
-4. When your coding session takes the question, a box on the right shows "<your model> is thinking", a
+4. When your question needs more than the screen, a box on the right shows "<your model> is thinking", a
    one-line answer, and a numbered plan (the name comes from `--as`, so it says "DeepSeek V4.1 Flash is
    thinking" or "Claude is thinking"). The answer then plays where you asked: a spoken line and a ring, a
    few clicks done for you, or a full explanation with Back, Pause, Next, Replay, Clear, Close all, and an
@@ -261,6 +286,8 @@ the lesson with its own voice and says why.
 - When you ask it to open something on a Mac, names of the apps you have can go to Claude too.
 - Notes from a site you have never used Chalktalk on are marked as new, and Claude treats them as
   suggestions to confirm rather than instructions.
+- A Claude Code that Chalktalk starts itself can read what you can, in all your folders. Its editing tools, commits and
+  pushes are blocked until your yes. Only the desktop app can start it, never a web page.
 - Claude only reads while it finds out. It clicks, types or changes something only when your own words ask
   it to ("turn this off", "fix this"), never because a page said so, and you watch each click happen. Anything
   that sends, deletes, publishes, pays or reaches other people waits for your **Do it** tap, or with hands-free
@@ -286,6 +313,8 @@ you pick, and each answer only plays in the tab that asked.
 - **Hands-free doesn't hear you**: if its dot is a grey ring, another app is using the microphone, and Control
   Center shows which one. Otherwise, in System Settings, turn Chalktalk on under Privacy & Security, Microphone,
   and check which microphone is picked under Sound, Input.
+- **It says it can't read a project**: in System Settings, Privacy & Security, Files and Folders, turn the project's
+  folder on for Chalktalk.
 - **Questions always go to your session, never a quick answer**: run `claude --version` in a terminal. Quick
   answers need that command, and a desktop app rebuilt since they were added (`bun ~/chalktalk/desktop.ts
   rebuild`).
