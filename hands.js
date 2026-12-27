@@ -10,8 +10,9 @@
   const plain = (words) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const load = async (name) => (0, eval)(await (await fetch(`${BASE}/${name}`)).text());
 
-  // Navi is what they call it, and Chalktalk is fine too. A Mac writes "Navvy" or "Navy" as often as "Navi".
-  const NAVI = "n[aeo](?:v+|b+)(?:i|y|ie|ey|ay|ee?)|nav(?=[,.?!]|$)";
+  // Navi is what they call it, and Chalktalk is fine too. A Mac writes "Navvy" or "Navy" as often as "Navi", and now and
+  // then "Nubby", "Narvee" or "Mavi".
+  const NAVI = "(?:n(?:ar?|e|o|u)|ma)(?:v+|b+|f+)(?:i|y|ie|ey|ay|ee?)|navid|nav(?=[,.?!]|$)";
   const NAME = `(?:${NAVI}|chalk[\\s,]*talk)`;
   // At the start of a sentence the name is a call, and so it is at the end, after a comma. Anywhere else they may just
   // talk about it.
@@ -162,6 +163,8 @@
     if (event.off) return problem || close();
     if (event.talking) {
       talking = true;
+      starts.splice(0, starts.length - 4);
+      starts.push(performance.now() - 100);
       if (window.Chalktalk) window.Chalktalk.hush();
     } else if (event.sentence) {
       talking = false;
@@ -172,13 +175,16 @@
   }
 
   // A sentence comes at its every pause, longer each time. This gives what's new in it.
-  let last = { sentence: 0, words: "", ended: 0 };
+  let last = { sentence: 0, words: "" };
+  // When somebody started to talk, or went on after a pause: the last few times.
+  const starts = [];
   function fresh({ sentence, words, from, to }) {
     const [now, old] = [performance.now(), last];
-    last = { sentence, words, ended: now - to * 1000 };
+    const ended = now - to * 1000;
+    last = { sentence, words };
     const grew = old.sentence === sentence && old.words && `${plain(words)} `.startsWith(`${plain(old.words)} `);
-    if (!grew) return theirs(words, now - from * 1000, last.ended);
-    return theirs(words.split(/\s+/).slice(old.words.split(/\s+/).length).join(" "), old.ended, last.ended);
+    if (!grew) return theirs(words, now - from * 1000, ended);
+    return theirs(words.split(/\s+/).slice(old.words.split(/\s+/).length).join(" "), starts.findLast((at) => at < ended) ?? ended, ended);
   }
 
   // The Mac takes Chalktalk's own voice out of what the microphone hears. Should some of it come through, it must never
@@ -188,10 +194,10 @@
     const own = new Set(meanwhile.flatMap((line) => plain(line.text).split(" ")));
     const all = plain(words).split(" ");
     const rest = all.filter((word) => !own.has(word));
-    // Of its own words, some may be misheard. "Yes?" comes back as "Yeah", but it goes quiet as soon as anybody talks, and
-    // whoever that is talks on. In between, they may have said one of the short ones.
-    const alone = meanwhile.some((line) => ended < line.to + 400);
-    if (!own.size || (!alone && rest.length > all.length / 3)) return words;
+    // Of its own words, some may be misheard, and "Yes?" comes back as "Yeah". But it goes quiet as soon as it hears a
+    // voice: if that was its own, nothing more comes. In between, they may have said one of the short ones.
+    const echo = meanwhile.some((line) => began > line.from - 100 && ended < line.to + 400);
+    if (!own.size || (!echo && rest.length > all.length / 3)) return words;
     return STOP.test(rest.join(" ")) || (asked && decide(rest.join(" "), "") !== null) ? rest.join(" ") : "";
   }
 
@@ -250,6 +256,7 @@
     const point = window.__sketchPoint;
     if ((before && !before.left) || asked || window.__chalktalkQuick.work() || (point && point.active && point.open())) return void (calledAt = -Infinity);
     await SCREEN.attend(false);
+    if (talking) return SCREEN.done();
     window.__chalktalkQuick.play({ say: "Yes?" });
   }
 
