@@ -60,8 +60,8 @@ fallback for drawing over an image. Read the ones you need before the first less
   `bun <skill-dir>/desktop.ts stop` and then `listen.ts stop`. Keep that order: the Mac app brings a
   stopped helper back.
 - "Start it when I log in" (Mac only): `bun <skill-dir>/desktop.ts login`, and `login off` undoes it.
-- "Listen to me" or "hands-free" (a Mac with macOS 26): tell the user to press ⌃⌥H and talk. You can't turn
-  it on for them.
+- "Listen to me" or "hands-free" (a Mac with macOS 26): tell the user to press ⌃⌥H and say "Navi", then
+  what they want. You can't turn it on for them.
 - "Update Chalktalk": `bun <skill-dir>/desktop.ts update`. It gets the new version from GitHub, builds it, and
   restarts the desktop app and the helper, in about a minute. If it fails, they keep the version they had; tell
   them the reason it prints. On a Mac the same thing is in Chalktalk's menu whenever there is a new version, and
@@ -677,7 +677,7 @@ An emoji in a `text` item is a quick pictogram (🏛️ ⚔️ 🚂 📈); one o
 One-line answers always speak with Phonon. A lesson is recorded by `narrate.ts` with one of two:
 
 - **Phonon** (default): Phonon 31M, a small open model (Apache-2.0) that runs locally for free, in English
-  only. It has two voices to pick from, Hadley and Easton. It downloads once into `~/.chalktalk/phonon`
+  only. It has two voices to pick from, Navi (Phonon's Hadley) and Easton. It downloads once into `~/.chalktalk/phonon`
   (about 65 MB). It does not report word timings, so cues are placed by where their phrase falls in the
   step.
 - **ElevenLabs** (optional): for a voice the user has there, with exact per-character timing. Never ask for

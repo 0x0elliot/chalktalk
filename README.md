@@ -180,10 +180,12 @@ tried on a Mac.
 
 ## Hands-free
 
-On a Mac with macOS 26, press **⌃⌥H** (or pick **Hands-free** in Chalktalk's menu) and just talk. There is no
-wake word. A sign at the bottom of the screen shows that it listens, and what it heard.
+On a Mac with macOS 26, press **⌃⌥H** (or pick **Hands-free** in Chalktalk's menu) and just talk. Start with
+**"Navi"** and it always answers. Without its name, it guesses whether you mean it. A sign at the bottom of the
+screen shows that it listens, and what it heard.
 
-- **"Turn on quiet hours."** Everything above works out loud.
+- **"Navi?"** It says "Yes?", and what you say next is for it.
+- **"Navi, turn on quiet hours."** Everything above works out loud.
 - **"Actually, make it monthly."** You can talk while it works or speaks. It goes quiet, listens, and goes on
   from there.
 - **"Yes."** or **"No."** answers it when it asks before a final press. After half a minute without an answer it
@@ -195,10 +197,10 @@ wake word. A sign at the bottom of the screen shows that it listens, and what it
 
 The first time, macOS asks whether Chalktalk may use the microphone.
 
-It hears everything around it, and decides for each sentence whether that was meant for it. In our tests it took
-about 9 in 10 requests, and left more than 9 in 10 other sentences alone. When it leaves a request alone, say
-it again, or start with "Chalktalk". It works best when nobody else talks close by. Every sentence it hears is a small
-request to Claude, so turn it off for a long call or with the TV on. Unusual names come out spelled the way they
+It hears everything around it. In our tests it took about 9 in 10 requests without its name, and left more than
+9 in 10 other sentences alone. When it leaves a request alone, say it again with "Navi" in front. "Chalktalk" works
+too, but Macs often misspell that one. It works best when nobody else talks close by. Every sentence it hears is a
+small request to Claude, so turn it off for a long call or with the TV on. Unusual names come out spelled the way they
 sound. It is off after a restart or an update, and turns itself off when the screen locks. So far it only knows
 English words for "yes", "stop" and the like.
 
@@ -225,7 +227,7 @@ that runs on your machine, free and offline. It downloads once into `~/.chalktal
 It speaks English only. For five minutes after you use it, it stays loaded (about 330 MB) so that the next
 answer starts at once.
 
-Pick the voice under **Voice** in Chalktalk's menu: **Hadley** or **Easton**. **⌃⌥V** on a Mac
+Pick the voice under **Voice** in Chalktalk's menu: **Navi** or **Easton**. **⌃⌥V** on a Mac
 (**Ctrl+Alt+V** elsewhere) goes to the next one. Whatever Chalktalk says next uses it.
 
 Lessons can use **ElevenLabs** instead, for a voice you have there; it needs an API key. The installer asks
@@ -233,7 +235,7 @@ once which one you want and where your key lives: an environment variable, the m
 Secret Manager, or any command that prints it (1Password, Doppler, pass). Chalktalk reads the key when it
 speaks and never stores it. Change your answer any time with `bun ~/chalktalk/setup.ts`.
 
-It is in the same menu, and short answers keep speaking with Hadley. If ElevenLabs fails, Chalktalk records
+It is in the same menu, and short answers keep speaking with Navi. If ElevenLabs fails, Chalktalk records
 the lesson with its own voice and says why.
 
 ## Privacy and safety

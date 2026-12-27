@@ -10,7 +10,8 @@ const HUB = "https://huggingface.co/gradium";
 const MODEL = "phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f";
 const CATALOG = "phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36";
 const PARTS = ["model.q8.gguf", "tokenizer.json", "config.json"].map((name) => `${MODEL}/${name}`);
-// The ones in the desktop app's menu, which is written in main.rs. The first speaks until another is picked.
+// The ones in the desktop app's menu, which is written in main.rs and calls the first one Navi. That one speaks until
+// another is picked.
 const VOICES = ["Hadley", "Easton"];
 export const RATE = 24000;
 

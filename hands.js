@@ -10,10 +10,27 @@
   const plain = (words) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const load = async (name) => (0, eval)(await (await fetch(`${BASE}/${name}`)).text());
 
+  // Navi is what they call it, and Chalktalk is fine too. A Mac writes "Navvy" or "Navy" as often as "Navi".
+  const NAVI = "n[aeo](?:v+|b+)(?:i|y|ie|ey|ay|ee?)|nav(?=[,.?!]|$)";
+  const NAME = `(?:${NAVI}|chalk[\\s,]*talk)`;
+  // At the start of a sentence the name is a call, and so it is at the end, after a comma. Anywhere else they may just
+  // talk about it.
+  const HEY = "(?:oh|ok|okay|hey|hi|hello|so|and|um|uh)";
+  const CALL = new RegExp(`(?:^|[.?!]\\s+)(?:${HEY}[\\s,]+)*${NAME}\\b(?!['’]| (?:blue|seals?)\\b)[\\s,.?!]*`, "i");
+  const JUST_NAME = new RegExp(`^((${HEY}|${NAME}) )*${NAME}$`);
+  const CALL_AT_END = new RegExp(`^(.*\\w),\\s*${NAME}[\\s.?!]*$`, "i");
+  // What they said to us, without the name. Null if they didn't call.
+  function called(words) {
+    const call = CALL.exec(words);
+    if (call) return words.slice(call.index + call[0].length);
+    const end = CALL_AT_END.exec(words);
+    return end && end[1];
+  }
+  const spelled = (words) => [CALL, CALL_AT_END].reduce((all, call) => all.replace(call, (part) => part.replace(new RegExp(`\\b(?:${NAVI})(?=[\\s,.?!]*$)`, "i"), "Navi")), words);
+
   // These have to be all they said, give or take a "please".
-  const only = (...words) => new RegExp(`^((oh|ok|okay|no|hey|please|chalk ?talk) )*(${words.join("|")})( (it|that|there|now|please|stop|thanks|thank you|chalk ?talk|a (second|2nd|sec|moment|minute)))*$`);
+  const only = (...words) => new RegExp(`^((oh|ok|okay|no|hey|please|${NAME}) )*(${words.join("|")})( (it|that|there|now|please|stop|thanks|thank you|${NAME}|a (second|2nd|sec|moment|minute)))*$`);
   const STOP = only("stop", "wait", "hold on", "pause", "cancel", "never ?mind", "forget it", "enough", "that s enough", "be quiet", "quiet", "shut up");
-  const NAME = /^((hey|ok|okay) )*chalk ?talk\b/;
   const OFF = only("stop listening", "(turn|switch) off hands ?free", "(turn|switch) hands ?free off", "hands ?free off");
   const LESSON = {
     next: only("next", "next one", "next step", "skip"),
@@ -26,8 +43,9 @@
   // only words from the question and these. Answers true, false, or null when they said something else.
   const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|do it|go|absolutely|definitely|of course|please do|that s (right|fine|good|correct)|looks (good|right|fine))\b/;
   const NO = /\b(no|nope|nah|not|don t|never|stop|wait|cancel|hold)\b/;
-  const SMALL = "yes yeah yep yup sure ok okay do go ahead on for it absolutely definitely of course please that s right fine good correct looks no nope nah not don t never mind stop wait cancel hold yet now just and then the to them him her thanks thank you oh chalk talk chalktalk".split(" ");
-  function decide(words, question) {
+  const SMALL = "yes yeah yep yup sure ok okay do go ahead on for it absolutely definitely of course please that s right fine good correct looks no nope nah not don t never mind stop wait cancel hold yet now just and then the to them him her thanks thank you oh".split(" ");
+  function decide(sentence, question) {
+    const words = sentence.replace(new RegExp(`(^|[\\s,]+)${NAME}\\b[\\s,.?!]*`, "gi"), " ").trim();
     const said = plain(words).split(" ");
     const known = new Set([...SMALL, ...plain(question).split(" ")]);
     if (/\?\s*$/.test(words) || !said.every((word) => known.has(word))) return null;
@@ -38,6 +56,10 @@
 
   let on = false;
   let talking = false;
+  // When the microphone went on, until something was for us.
+  let waiting = 0;
+  // When they said our name and nothing else. What comes next is for us too.
+  let calledAt = -Infinity;
   let problem = "";
   // The name of the coding session that listens, if one does.
   let agent = "";
@@ -128,7 +150,8 @@
   function hear(event) {
     if (event.on) {
       on = true;
-      show("Listening. Say what you want done, or ask something.");
+      waiting = performance.now();
+      show("Listening. Start with “Navi” and I'll always answer.");
       return who().then((able) => {
         if (able) return;
         SCREEN.handsFree(false);
@@ -165,8 +188,10 @@
     const own = new Set(meanwhile.flatMap((line) => plain(line.text).split(" ")));
     const all = plain(words).split(" ");
     const rest = all.filter((word) => !own.has(word));
-    // Of its own words, some may be misheard. In between, they may have said one of the short ones.
-    if (!own.size || rest.length > all.length / 3) return words;
+    // Of its own words, some may be misheard. "Yes?" comes back as "Yeah", but it goes quiet as soon as anybody talks, and
+    // whoever that is talks on. In between, they may have said one of the short ones.
+    const alone = meanwhile.some((line) => ended < line.to + 400);
+    if (!own.size || (!alone && rest.length > all.length / 3)) return words;
     return STOP.test(rest.join(" ")) || (asked && decide(rest.join(" "), "") !== null) ? rest.join(" ") : "";
   }
 
@@ -181,10 +206,13 @@
       else if (stop) SCREEN.done();
       return;
     }
-    show(`“${last.words.length > 90 ? `…${last.words.slice(-88)}` : last.words}”`);
+    const heard = spelled(last.words);
+    show(`“${heard.length > 90 ? `…${heard.slice(-88)}` : heard}”`);
+    if (JUST_NAME.test(plain(last.words))) return greet();
+    const call = called(last.words);
     const [quick, point] = [window.__chalktalkQuick, window.__sketchPoint];
     if (point && point.active && point.open()) {
-      held = { point, words: last.words, sentence };
+      held = { point, words: call || last.words, sentence };
       return circled();
     }
     if (asked) {
@@ -199,26 +227,54 @@
     }
     const work = quick && quick.work();
     // The sentence that asked for it goes on, and nothing has been done yet.
-    if (request && request.sentence === sentence && !(work && work.told.length)) return request.again(last.words);
+    if (request && request.sentence === sentence && !(work && work.told.length)) {
+      request.again(last.words);
+      return call === "" ? greet() : undefined;
+    }
     between.push(words);
-    if (!work) begin(between.splice(0).join(" "), sentence);
+    // A call doesn't wait until it's clear whether what came before was for us.
+    if (!work || (call && work.judging)) begin(call ? last.words : between.join(" "), sentence, { sure: performance.now() - calledAt < 15_000 });
+    // It came last. If what they said before it wasn't for us, they may be about to say it.
+    if (call === "") greet();
+  }
+
+  // They said our name and nothing else. Often the rest follows at once, or it was in the sentence before.
+  async function greet() {
+    const mine = (calledAt = performance.now());
+    const before = window.__chalktalkQuick?.work()?.judging ? request : null;
+    waiting = 0;
+    await sleep(350);
+    if (!window.__chalktalkQuick) await load("quick.js");
+    while (window.__chalktalkQuick.work()?.judging) await sleep(50);
+    if (talking || mine !== calledAt) return;
+    const point = window.__sketchPoint;
+    if ((before && !before.left) || asked || window.__chalktalkQuick.work() || (point && point.active && point.open())) return void (calledAt = -Infinity);
+    await SCREEN.attend(false);
+    window.__chalktalkQuick.play({ say: "Yes?" });
   }
 
   // They said it while circling, or before. It goes along once the circle is there.
   function circled() {
     if (!held || held.point !== window.__sketchPoint || !held.point.say(held.words)) return;
-    request = { ...held, again: held.point.say };
+    const { say } = held.point;
+    request = { ...held, again: (longer) => say(called(longer) || longer) };
     [held, between] = [null, []];
   }
 
-  async function begin(words, sentence, before = begun && performance.now() - begun.at < 20_000 ? begun.words : "", grown = false) {
-    const mine = (request = { sentence, words, before, again: (longer) => begin(longer, sentence, before, true) });
-    [asked, begun, between] = [null, null, []];
+  // sure: it was for us, with or without our name in it.
+  async function begin(heard, sentence, { sure = false, before = begun && performance.now() - begun.at < 20_000 ? begun.words : "", grown = false } = {}) {
+    const words = called(heard) || heard;
+    sure ||= words !== heard;
+    const mine = (request = { sentence, words, before, again: (longer) => begin(longer, sentence, { sure, before, grown: true }) });
+    [asked, begun, between, calledAt] = [null, null, [], -Infinity];
+    if (sure) waiting = 0;
+    const first = waiting && Math.ceil((performance.now() - waiting) / 1000);
     who().catch(() => {});
     if (!window.__chalktalkQuick) await load("quick.js");
-    window.__chalktalkQuick.answer({ ask: words, spoken: true, overheard: !NAME.test(plain(words)), before, grown, agent: () => agent, handOver: (told) => handOver(mine, told) });
+    window.__chalktalkQuick.answer({ ask: words, spoken: true, overheard: !sure, before, grown, first, agent: () => agent, handOver: (told) => handOver(mine, told) });
     draw();
     while (window.__chalktalkQuick.work()?.judging) await sleep(100);
+    if (request === mine && !mine.left) waiting = 0;
     draw();
   }
 
@@ -257,13 +313,16 @@
       const mine = (asked = question && { question, choose });
       if (mine) setTimeout(() => mine === asked && choose(false), 30_000);
     },
-    // It wasn't for us.
+    // It wasn't for us. Until something was, they may still be finding out how this works.
     left() {
-      begun = request && { words: `${request.before || ""} ${request.words}`.trim().slice(-200), at: performance.now() };
+      if (!request) return;
+      request.left = true;
+      begun = { words: `${request.before || ""} ${request.words}`.trim().slice(-200), at: performance.now() };
+      if (waiting) show(`“${request.words.length > 60 ? `…${request.words.slice(-58)}` : request.words}” If that was for me, start with “Navi”.`);
     },
     // Quick mode is done. If they said something else at the very end, that's next.
     free() {
-      if (between.length && !window.__chalktalkQuick.work()) begin(between.splice(0).join(" "), last.sentence);
+      if (between.length && !window.__chalktalkQuick.work()) begin(between.join(" "), last.sentence);
     },
   };
   window.__chalktalkHands = hands;

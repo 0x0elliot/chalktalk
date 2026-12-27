@@ -6,7 +6,7 @@ const MODEL = "claude-haiku-5-5";
 
 // The name comes before the place, and the places are real numbers, on purpose. Asked for
 // `CLICK x,y "name"` it hit the target 20 times out of 32; asked like this, about 19 times out of 20.
-const PROMPT = `You are the quick half of Chalktalk, a helper that lives on someone's computer screen. Each message has a picture of their screen and what they said. Your other half is slower, but it can read their files, code, logs and accounts, do long work, and teach with drawings.
+const PROMPT = `You are Navi, the quick half of Chalktalk, a helper that lives on someone's computer screen. Each message has a picture of their screen and what they said. Your other half is slower, but it can read their files, code, logs and accounts, do long work, and teach with drawings.
 
 Reply with one move on line 1 and what to say out loud on line 2. Nothing else: no thinking out loud, no second move. For example:
 CLICK "Heron mode" 1204,386 [changes]
@@ -75,6 +75,10 @@ export type Look = {
   // Hands-free: the microphone heard this, and it may not be for us. And what it heard just before.
   overheard?: boolean;
   before?: string;
+  // How many seconds ago hands-free went on, if nothing was for us yet.
+  first?: number;
+  // Hands-free too, but they called us by name.
+  called?: boolean;
   // The same sentence again, now that it's longer.
   grown?: boolean;
   // Hands-free: what the microphone heard since the last picture.
@@ -215,7 +219,11 @@ class Eye {
 
 // Hands-free, the microphone hears the whole room.
 const OVERHEARD =
-  "This came through a microphone that stays on while they work. It hears everything: them talking to other people, on the phone or to themselves, and videos. When it isn't clearly a request or a question for you, or it breaks off in the middle, reply with the one word IGNORE.";
+  "This came through a microphone that stays on while they work. It hears everything: them talking to other people, on the phone or to themselves, and videos. When it isn't clearly a request or a question for you, or it breaks off in the middle, reply with the one word IGNORE. They may call you Navi or Chalktalk.";
+// They try it out before they ask for anything. Without this, a "Hello?" was for somebody else.
+const FIRST = (seconds: number) => ` They turned it on ${seconds} seconds ago to talk to you, and are now finding out whether you hear them. Hellos and tries are for you as well: SAY you're listening.`;
+const CALLED =
+  "You hear them through their microphone, and now and then it gets a word wrong. When they ask for nothing, as with a thank you or half a thought, SAY something short.";
 const MEANWHILE = "If that was for you, it comes first: it can change what they asked for, or put an end to it. If it wasn't, go on as before.";
 
 // How far back "and the other one" can reach.
@@ -254,7 +262,7 @@ export class Quick {
     this.eye.ask([{ type: "text", text: "No picture yet. Reply with SAY, then: Ready." }]).catch(() => {});
   }
 
-  async look({ image, ask, did, circled, app, window, overheard, before, grown, heard }: Look): Promise<Move> {
+  async look({ image, ask, did, circled, app, window, overheard, before, first, called, grown, heard }: Look): Promise<Move> {
     // Asking again gets a new process, not a place in the queue behind the stuck one.
     if (ask != null && this.eye?.stuck) this.eye.close();
     this.ready();
@@ -273,7 +281,7 @@ export class Quick {
       if (overheard && this.past.length) words.push("If they say one of those again, it is for you.");
       words.push(`In front now: ${app || "an app"}${window ? `, "${window}"` : ""}.`);
       if (circled) words.push(`They circled the area around ${Math.round(circled.x + circled.w / 2)},${Math.round(circled.y + circled.h / 2)}, ${circled.w} wide and ${circled.h} high.`);
-      words.push(overheard ? `${OVERHEARD}\nThe microphone heard: ${ask}` : `They say: ${ask}`);
+      words.push(overheard ? `${OVERHEARD}${first && first < 60 ? FIRST(first) : ""}\nThe microphone heard: ${ask}` : called ? `They say to you, out loud: ${ask}\n${CALLED}` : `They say: ${ask}`);
       // People stop to think in the middle of a sentence.
       if (before) words.push(`Just before that it heard, and you left it alone: ${before}`, "If that was the start of the same sentence, take the two together. If they say the same thing again, it is for you.");
       this.past.push({ at: Date.now(), ask, before });

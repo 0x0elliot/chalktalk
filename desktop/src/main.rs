@@ -28,9 +28,9 @@ const ASK_HOTKEY: &str = "ctrl+alt+a";
 const HANDS_HOTKEY: &str = "ctrl+alt+h";
 #[cfg(target_os = "macos")]
 const UPDATE: &str = "Update Chalktalk";
-/// The voices in the menu, and what each says there. config.json has them in lower case, and voice.ts
-/// knows the first two. The first speaks until another is picked.
-const VOICES: [(&str, &str); 3] = [("Hadley", "Hadley"), ("Easton", "Easton"), ("ElevenLabs", "ElevenLabs (lessons only)")];
+/// The voices in the menu: how config.json calls each, its name, and what the menu says. voice.ts knows the first two.
+/// The first speaks until another is picked. Phonon's name for it is Hadley.
+const VOICES: [(&str, &str, &str); 3] = [("hadley", "Navi", "Navi"), ("easton", "Easton", "Easton"), ("elevenlabs", "ElevenLabs", "ElevenLabs (lessons only)")];
 
 /// There is an update, and our icon says so.
 static NEWER: AtomicBool = AtomicBool::new(false);
@@ -58,12 +58,12 @@ fn read_config() -> Value {
 fn current_voice() -> usize {
     let config = read_config();
     let picked = config["voice"].as_str().unwrap_or_default();
-    VOICES.iter().position(|(name, _)| name.eq_ignore_ascii_case(picked)).unwrap_or(0)
+    VOICES.iter().position(|(id, _, _)| id.eq_ignore_ascii_case(picked)).unwrap_or(0)
 }
 
 fn voice_label(voice: usize) -> String {
     let key = if cfg!(target_os = "macos") { "⌃⌥V" } else { "Ctrl+Alt+V" };
-    format!("Voice: {}  ({key} switches)", VOICES[voice].0)
+    format!("Voice: {}  ({key} switches)", VOICES[voice].1)
 }
 
 fn pick_voice(app: &AppHandle, voice: usize) {
@@ -71,8 +71,8 @@ fn pick_voice(app: &AppHandle, voice: usize) {
     if !config.is_object() {
         config = json!({});
     }
-    let (name, label) = VOICES[voice];
-    config["voice"] = json!(name.to_lowercase());
+    let (id, name, label) = VOICES[voice];
+    config["voice"] = json!(id);
     let path = config_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -1208,7 +1208,7 @@ fn main() {
             let voices = VOICES
                 .iter()
                 .enumerate()
-                .map(|(i, (name, label))| CheckMenuItemBuilder::with_id(*name, label).checked(i == current).build(app))
+                .map(|(i, (id, _, label))| CheckMenuItemBuilder::with_id(*id, label).checked(i == current).build(app))
                 .collect::<Result<Vec<_>, _>>()?;
             let voice = voices.iter().fold(SubmenuBuilder::new(app, voice_label(current)), |menu, item| menu.item(item)).build()?;
             let quit = MenuItemBuilder::with_id("quit", "Quit Chalktalk").build(app)?;
@@ -1234,7 +1234,7 @@ fn main() {
                     #[cfg(target_os = "macos")]
                     "update" => update(app.clone()),
                     id => {
-                        if let Some(voice) = VOICES.iter().position(|(name, _)| *name == id) {
+                        if let Some(voice) = VOICES.iter().position(|(voice, _, _)| *voice == id) {
                             pick_voice(app, voice);
                         }
                     }

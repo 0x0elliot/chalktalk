@@ -241,7 +241,8 @@
 
   // q: { ask, circled, agent() -> the listening session's model or "", handOver(what was already said and done) }
   // Hands-free also { spoken: no box was open, overheard: it may not be for us, so nothing shows until that's clear,
-  // before: what was heard just before, grown: it's the last question again, now that their sentence is longer }
+  // before: what was heard just before, grown: it's the last question again, now that their sentence is longer,
+  // first: how many seconds ago hands-free went on, if nothing was for us yet }
   async function answer(q) {
     const hands = window.__chalktalkHands;
     if (q.overheard) turn++;
@@ -301,7 +302,7 @@
         const move = await think(
           did
             ? { image: seen.image, did: still ? did + nothing : did, heard: hands ? hands.words() : "" }
-            : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown },
+            : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown, first: q.first, called: q.spoken && !q.overheard },
         );
         if (!going()) return;
         if (hands) {
@@ -445,8 +446,9 @@
           ? "I can't see your screen yet. Allow Chalktalk under System Settings, Privacy & Security, Screen Recording, then ask again."
           : `That didn't work: ${why}`;
       if (doing.judging) {
+        const gone = leave(mine);
         hands.show(line);
-        return leave(mine);
+        return gone;
       }
       marks.replaceChildren();
       finish(mine, line, null, ask());
