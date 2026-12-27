@@ -1366,7 +1366,7 @@
       pause: () => paused || togglePause(),
       play: () => paused && togglePause(),
     };
-    if (window.__chalktalkHands) window.__chalktalkHands.show("");
+    if (window.__chalktalkHands) window.__chalktalkHands.show();
 
     checkStatus();
     go(0);

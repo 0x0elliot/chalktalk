@@ -38,6 +38,9 @@
     "sign ?out", "log ?out", "shut ?down", "restart", "yes", "confirm",
   );
   const SAVING = /^save( changes| settings| draft)?$/i;
+  // "Could you open Helium for me?" is over once it's open: they see it, so there is nothing left to look at or to say.
+  const ASIDE = "hey navi chalktalk can could would will you please just now again quickly open launch start up bring show me go switch back over to my the app for thanks".split(" ");
+  const onlyOpens = (ask, app) => plain(ask).split(" ").every((word) => ASIDE.includes(word) || plain(app).split(" ").includes(word));
   // What is typed in one of these goes to somebody.
   const MESSAGE = /^(?!.*(search|find|filter)).*(message|reply|comment|post|chat|tweet)/i;
 
@@ -52,6 +55,8 @@
     font.rel = "stylesheet";
     font.href = "https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap";
     font.dataset.sketchFont = "1";
+    // Or it would only come with the first words, and change their width once they're in place.
+    font.addEventListener("load", () => document.fonts.load("20px 'Patrick Hand'").catch(() => {}));
     document.head.append(font);
   }
 
@@ -99,13 +104,17 @@
   async function speak(text) {
     const mine = turn;
     await engine.catch(() => {});
-    if (!text || mine !== turn) return;
+    // On a call the others would hear it, and an app that types what they say would type it.
+    if (!text || mine !== turn || window.__chalktalkHands?.taken()) return;
     const line = { text, from: performance.now(), to: Infinity };
     said.push(line);
     said.splice(0, said.length - 3);
     await window.Chalktalk.say(`${BASE}/say?${K}`, text);
     line.to = performance.now();
   }
+
+  // A page isn't always allowed to play sound, so the words get a time of their own too.
+  const aloud = (text) => Promise.race([speak(text), sleep(4000 + text.length * 110)]);
 
   // A hand-drawn ring: around the words when that's what the point is on, around the point when not.
   function ring(at) {
@@ -207,12 +216,11 @@
 
   // The last thing said stays up while it's spoken and a little after, or for as long as the pointer
   // is on it. The hotkey asks again meanwhile.
-  async function finish(mine, text, spot, buttons = []) {
+  async function finish(mine, text, spot, buttons = [], silent = false) {
     work = null;
     show(text, spot, { buttons });
     if (SCREEN) SCREEN.rest(true);
-    // A page isn't always allowed to play sound, so the words get a time of their own too.
-    await Promise.all([Promise.race([speak(text), sleep(4000 + text.length * 110)]), sleep(text.length * 45)]);
+    await Promise.all([silent || aloud(text), sleep(text.length * 45)]);
     await sleep(HOLD_MS);
     while (mine === turn && (SCREEN ? SCREEN.over(bubble) : bubble.matches(":hover"))) await sleep(300);
     if (mine !== turn) return;
@@ -311,15 +319,19 @@
           const more = await hands.quiet();
           if (!going()) return;
           if (move.move === "ignore" && !more && (doing.judging || ignored)) return leave(mine);
+          // It only guessed that this was for it, and it can't help anyway. Then it doesn't speak up.
+          if (move.move === "pass" && doing.judging && !q.agent() && (!more || listened)) return leave(mine);
           ignored = move.move === "ignore";
           if (ignored || (more && !listened)) {
             [did, acted, listened] = [ignored ? "That was for somebody else." : "That move wasn't made, because they were talking.", false, true];
             continue;
           }
           const pointer = SCREEN.pointer();
-          const taken = left && (Math.hypot(pointer.x - left.x, pointer.y - left.y) > 12 || (await SCREEN.typed()));
+          const busy = left && (Math.hypot(pointer.x - left.x, pointer.y - left.y) > 12 || (await SCREEN.typed()));
           if (!going()) return;
-          if (taken) return finish(mine, "You took over, so I stopped.", null);
+          // They are in the middle of something, so this isn't said out loud.
+          if (busy) return finish(mine, "You took over, so I stopped.", null, [], true);
+          if (hands.taken() && !["say", "show", "done"].includes(move.move)) return finish(mine, "Another app has the microphone, so I stopped.", null, [], true);
           if (doing.judging) {
             doing.judging = false;
             if (window.__chalktalkWaiting) window.__chalktalkWaiting();
@@ -332,6 +344,11 @@
         const say = move.say || name;
 
         if (move.move === "pass") {
+          if (q.spoken) {
+            if (!q.agent()) return finish(mine, "That one needs a coding session, and none is listening.", null);
+            q.handOver(told);
+            return finish(mine, "Let me look into it.", null);
+          }
           clear();
           speak(q.agent() ? "Let me look into it." : "That one needs your coding session, and none is listening.");
           return q.handOver(told);
@@ -341,6 +358,8 @@
           [did, acted] = ["Waited a moment.", false];
           continue;
         }
+        // They see that it's open.
+        if (move.move === "done" && told.length === 1 && told[0].startsWith("Opened ")) return close();
         if (move.move === "say" || move.move === "done") {
           if (told.length && (await moved("done", null, "The screen changed after that picture."))) continue;
           return move.move === "say" ? finish(mine, say, spot, more()) : finish(mine, say || "Done.", spot);
@@ -366,10 +385,27 @@
           spot = ring(theirs(at, q.circled) ? { label: edges(q.circled) } : at);
           told.push(`Pointed at "${name}" and said: ${say}`);
           if (move.move === "show") return finish(mine, say, spot, more());
+          if (q.spoken) {
+            if (!q.agent()) return finish(mine, `${say} The rest needs a coding session, and none is listening.`, spot);
+            q.handOver(told);
+            return finish(mine, say, spot);
+          }
           show(say, spot, { busy: Boolean(q.agent()) });
           speak(say);
           work = null;
           return q.handOver(told);
+        }
+
+        if (move.move === "app" && onlyOpens(q.ask, name)) {
+          const opened = await SCREEN.act({ open: move.path });
+          if (!going()) return;
+          if (!opened) return finish(mine, `${name} didn't open.`, null);
+          // The app is what they want to look at now.
+          work = null;
+          wipe();
+          await aloud(say);
+          if (mine === turn) close();
+          return;
         }
 
         const really = [at ? at.says : "", name].map(plain);
@@ -408,7 +444,7 @@
           field = "";
           show(`${name || "On it"}…`, spot, { busy: true });
         } else {
-          show(first && move.say ? move.say : typing ? `Typing in "${name}"` : move.move === "scroll" ? `Scrolling ${move.up ? "up" : "down"}` : name || `Pressing ${move.key}`, spot, { busy: true });
+          show(first && move.say ? move.say : typing ? `Typing in "${name}"` : move.move === "app" ? `Opening ${name}` : move.move === "scroll" ? `Scrolling ${move.up ? "up" : "down"}` : name || `Pressing ${move.key}`, spot, { busy: true });
           if (first) speak(move.say);
         }
         first = false;
@@ -424,12 +460,14 @@
           type: [{ text: move.text }, `Typed that into "${name}".`],
           replace: [{ text: move.text, clicks: 3 }, `Typed that into "${name}", in place of what it held.`],
           key: [{ key: move.key }, `Pressed ${move.key}.`],
+          app: [{ open: move.path }, `Opened ${name}.`],
           scroll: [{ scroll: move.up ? -15 : 15 }, `Scrolled ${move.up ? "up" : "down"}.`],
         }[move.move];
         const ok = await SCREEN.act({ ...point, ...step[0] }).catch((e) => e);
         if (!going()) return;
         if (ok === "password") return finish(mine, "That box is protected, like one for a password, so it's yours to type in.", spot);
         if (ok !== true) {
+          if (move.move === "app") return finish(mine, `${name} didn't open.`, null, ask());
           return finish(mine, "I can't click yet. Allow Chalktalk under System Settings, Privacy & Security, Accessibility, then ask again.", null);
         }
         if (typing) field = name;

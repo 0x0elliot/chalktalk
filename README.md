@@ -181,11 +181,15 @@ tried on a Mac.
 ## Hands-free
 
 On a Mac with macOS 26, press **⌃⌥H** (or pick **Hands-free** in Chalktalk's menu) and just talk. Start with
-**"Navi"** and it always answers. Without its name, it guesses whether you mean it. A sign at the bottom of the
-screen shows that it listens, and what it heard.
+**"Navi"** and it always answers. Without its name, it guesses whether you mean it. While it listens, all you see
+is a green dot in the middle of the menu bar, or right under the camera if your screen has one there. The dot opens
+up when there is something to read, and when you rest the pointer on it.
 
 - **"Navi?"** It says "Yes?", and what you say next is for it.
+- **"Open Spotify."** It opens the app.
 - **"Navi, turn on quiet hours."** Everything above works out loud.
+- **"Why does our code send two emails?"** Your coding session works on that while you carry on, and the answer
+  opens by itself. This needs a session that is listening.
 - **"Actually, make it monthly."** You can talk while it works or speaks. It goes quiet, listens, and goes on
   from there.
 - **"Yes."** or **"No."** answers it when it asks before a final press. After half a minute without an answer it
@@ -195,14 +199,17 @@ screen shows that it listens, and what it heard.
 - Circle something with ⌃⌥C, and say your question instead of typing it.
 - In a lesson, "next", "go back", "pause", "go on" and "stop" do what the buttons do.
 
+While another app uses the microphone, for a call or to type what you say, it stays out of the way: the dot becomes
+a grey ring, nothing you say is put into words, and an answer that is ready waits until you're done.
+
 The first time, macOS asks whether Chalktalk may use the microphone.
 
 It hears everything around it. In our tests it took about 9 in 10 requests without its name, and left more than
 9 in 10 other sentences alone. When it leaves a request alone, say it again with "Navi" in front. "Chalktalk" works
 too, but Macs often misspell that one. It works best when nobody else talks close by. Every sentence it hears is a
-small request to Claude, so turn it off for a long call or with the TV on. Unusual names come out spelled the way they
-sound. It is off after a restart or an update, and turns itself off when the screen locks. So far it only knows
-English words for "yes", "stop" and the like.
+small request to Claude, so turn it off with the TV on. Unusual names come out spelled the way they sound. It is off
+after a restart or an update, and turns itself off when the screen locks. So far it only knows English words for
+"yes", "stop" and the like.
 
 ## Using it
 
@@ -248,8 +255,10 @@ the lesson with its own voice and says why.
   Claude Code account signed in on your machine, and so does each step of a job it does for you. From the
   question box, nothing is sent until you press Cmd+Enter.
 - With hands-free on, every sentence your Mac hears goes to Claude the same way, with a picture of the screen,
-  even one you say to somebody else: Claude is what decides whether it was meant for Chalktalk. The sound itself
-  never leaves your Mac and isn't saved. The microphone is on only while the sign is up.
+  even one you say to somebody else: Claude is what decides whether it was meant for Chalktalk. What you say while
+  another app uses the microphone isn't sent. The sound itself never leaves your Mac and isn't saved. The microphone
+  is on only while the dot is there.
+- When you ask it to open something on a Mac, names of the apps you have can go to Claude too.
 - Notes from a site you have never used Chalktalk on are marked as new, and Claude treats them as
   suggestions to confirm rather than instructions.
 - Claude only reads while it finds out. It clicks, types or changes something only when your own words ask
@@ -274,7 +283,8 @@ you pick, and each answer only plays in the tab that asked.
 - **Hands-free isn't in the menu**: it needs macOS 26, and Apple's command line tools for it (System Settings,
   General, Software Update offers them). Then run `bun ~/chalktalk/desktop.ts rebuild`. If it still isn't
   there, the end of `~/.chalktalk/desktop-build.log` says why.
-- **Hands-free doesn't hear you**: in System Settings, turn Chalktalk on under Privacy & Security, Microphone,
+- **Hands-free doesn't hear you**: if its dot is a grey ring, another app is using the microphone, and Control
+  Center shows which one. Otherwise, in System Settings, turn Chalktalk on under Privacy & Security, Microphone,
   and check which microphone is picked under Sound, Input.
 - **Questions always go to your session, never a quick answer**: run `claude --version` in a terminal. Quick
   answers need that command, and a desktop app rebuilt since they were added (`bun ~/chalktalk/desktop.ts

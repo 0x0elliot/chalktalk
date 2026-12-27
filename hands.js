@@ -1,6 +1,7 @@
-// Hands-free: everything the microphone hears comes in here, as words. A sign at the bottom of the screen shows that it's
-// on and what it heard. A few words get their answer right here, such as "stop". The rest goes to quick mode, which
-// also finds out what wasn't meant for Chalktalk.
+// Hands-free: everything the microphone hears comes in here, as words. A few get their answer right here, such as
+// "stop". The rest goes to quick mode, which also finds out what wasn't meant for Chalktalk.
+// They are working. So all there is to see of this is a dot in the menu bar, where it covers nothing. It opens up for as
+// long as there is something to read, and when the pointer rests on it.
 (() => {
   if (window.__chalktalkHands) window.__chalktalkHands.close();
 
@@ -57,6 +58,9 @@
 
   let on = false;
   let talking = false;
+  // Another app has the microphone: they are on a call, or it types what they say. None of that is for us, and nobody
+  // there should hear us either.
+  let taken = false;
   // When the microphone went on, until something was for us.
   let waiting = 0;
   // When they said our name and nothing else. What comes next is for us too.
@@ -74,11 +78,15 @@
   let asked = null;
   // Said before the circle it's about was finished: { point, words, sentence }
   let held = null;
+  // How far the coding session is with what we gave it.
+  let session = "";
+  // Whether the sign already said how to start.
+  let hinted = false;
 
   const sign = document.createElement("div");
   sign.dataset.sketchUi = "1";
   const css = document.createElement("style");
-  css.textContent = "@keyframes chalktalkSpin{to{transform:rotate(360deg)}}@keyframes chalktalkHear{50%{transform:scale(1.7)}}";
+  css.textContent = "[data-sketch-ui] > [hidden]{display:none!important}@keyframes chalktalkSpin{to{transform:rotate(360deg)}}@keyframes chalktalkHear{50%{transform:scale(1.5)}}";
   const dot = document.createElement("span");
   const label = document.createElement("span");
   label.style.cssText = "min-width:0;overflow-wrap:anywhere;text-wrap:pretty";
@@ -97,27 +105,49 @@
   // What they said, or the end of it.
   const quoted = (words, most) => `“${words.length > most ? `…${words.slice(2 - most).replace(/^\S*\s+/, "")}` : words}”`;
 
+  const state = () =>
+    !on
+      ? "Getting ready…"
+      : taken
+        ? "Another app has the microphone. I'm back when it's done."
+        : window.__sketchExplainClose
+          ? "Say “next”, “back”, “pause” or “stop”"
+          : session || "Listening";
+
   // Shows these words for as long as it takes to read them.
   let note = "";
   let reading = 0;
-  function show(words) {
+  function show(words = state()) {
     note = words;
     clearTimeout(reading);
     reading = setTimeout(() => ((note = ""), draw()), 2500 + words.length * 45);
     draw();
   }
 
+  // The pointer has been on it for a moment. Until then it passes by, or they click what's below.
+  let [near, under, rests] = [false, false, 0];
+
   function draw() {
     // Something may still have been under way when hands-free went off.
     if (window.__chalktalkHands !== hands) return;
-    label.textContent = note || (!on ? "Getting ready…" : window.__sketchExplainClose ? "Say “next”, “back”, “pause” or “stop”" : "Listening");
+    const open = Boolean(note) || !on || under;
+    label.textContent = note || state();
+    const { top, camera } = { top: 0, camera: false, ...(window.__chalktalkSafe || {}) };
+    // The camera of newer MacBooks is in the middle of the menu bar, so there it's right below.
+    const place = `position:fixed;left:50%;top:${camera ? top + 4 : Math.max(2, (top - 26) / 2)}px;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:26px;`;
+    sign.style.cssText = open
+      ? `${place}gap:9px;width:max-content;max-width:min(560px,calc(100vw - 48px));padding:2px 6px 2px 12px;border-radius:13px;border:1px solid #fff3;background:#2c2c2a;color:#fff;font:13px/19px system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25)`
+      : `${place}width:26px;pointer-events:none`;
+    for (const part of [label, shut]) part.hidden = !open;
     const work = window.__chalktalkQuick && window.__chalktalkQuick.work();
-    const { bottom } = { bottom: 0, ...(window.__chalktalkSafe || {}) };
-    sign.style.cssText = `position:fixed;left:50%;bottom:${bottom + 14}px;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:9px;box-sizing:border-box;width:max-content;max-width:min(560px,calc(100vw - 48px));padding:7px 8px 7px 14px;border-radius:18px;border:1px solid #fff3;background:#2c2c2a;color:#fff;font:14px/1.35 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25)`;
-    dot.style.cssText =
-      !problem && (!on || (work && work.judging))
-        ? "flex:none;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid #fff3;border-top-color:#fff;animation:chalktalkSpin .8s linear infinite"
-        : `flex:none;width:10px;height:10px;border-radius:50%;background:${problem ? "#E24B4A" : "#1D9E75"};${talking ? "animation:chalktalkHear .6s ease-in-out infinite" : ""}`;
+    const dotted = "flex:none;box-sizing:border-box;width:8px;height:8px;border-radius:50%;";
+    dot.style.cssText = problem
+      ? `${dotted}background:#E24B4A`
+      : !on || (session && !taken)
+        ? "flex:none;box-sizing:border-box;width:11px;height:11px;border-radius:50%;border:2px solid #8887;border-top-color:#1D9E75;animation:chalktalkSpin .8s linear infinite"
+        : taken
+          ? `${dotted}border:2px solid #888780`
+          : `${dotted}background:#1D9E75;box-shadow:0 0 0 1.5px #0003;${talking || (work && work.judging) ? "animation:chalktalkHear .6s ease-in-out infinite" : ""}`;
     if (!sign.isConnected) document.documentElement.append(sign);
   }
 
@@ -152,10 +182,19 @@
 
   // One event of the listener. ears.swift says what they are.
   function hear(event) {
+    if (event.taken != null) {
+      taken = event.taken;
+      if (taken) {
+        talking = false;
+        if (window.Chalktalk) window.Chalktalk.hush();
+      }
+      return draw();
+    }
     if (event.on) {
       on = true;
       waiting = performance.now();
-      show("Listening. Start with “Navi” and I'll always answer.");
+      if (taken) show();
+      else show("Listening. Start with “Navi” and I'll always answer.");
       return who().then((able) => {
         if (able) return;
         SCREEN.handsFree(false);
@@ -215,10 +254,14 @@
       else if (stop) SCREEN.done();
       return;
     }
-    show(quoted(spelled(last.words), 90));
+    const work = window.__chalktalkQuick && window.__chalktalkQuick.work();
+    // The sentence that asked for it goes on, and nothing has been done yet.
+    const grows = request && request.sentence === sentence && !(work && work.told.length);
+    // What it heard shows while it works for them or asks them something. Talk among others is nothing to read.
+    if (!stop && (asked || (work && !work.judging && !grows))) show(quoted(spelled(last.words), 90));
     if (JUST_NAME.test(plain(last.words))) return greet();
     const call = called(last.words);
-    const [quick, point] = [window.__chalktalkQuick, window.__sketchPoint];
+    const point = window.__sketchPoint;
     if (point && point.active && point.open()) {
       held = { point, words: call || last.words, sentence };
       return circled();
@@ -233,9 +276,7 @@
       [request, between] = [null, []];
       return SCREEN.done();
     }
-    const work = quick && quick.work();
-    // The sentence that asked for it goes on, and nothing has been done yet.
-    if (request && request.sentence === sentence && !(work && work.told.length)) {
+    if (grows) {
       request.again(last.words);
       return call === "" ? greet() : undefined;
     }
@@ -300,12 +341,44 @@
     return status.quick;
   }
 
+  // A coding session has what they asked. The dot turns for as long as it works, and the answer opens by itself.
+  let follows = 0;
+  async function follow() {
+    const mine = ++follows;
+    const [from, to] = [Date.now(), window.__sketchSession];
+    let [begun, reply, now] = [false, "", null];
+    for (; Date.now() - from < 3_600_000; await sleep(1500)) {
+      now = await (await fetch(`${BASE}/status?tab=screen${to ? `&session=${encodeURIComponent(to)}` : ""}`).catch(() => null))?.json();
+      if (mine !== follows || window.__chalktalkHands !== hands) return;
+      if (now?.claude === "thinking") begun = true;
+      else if (begun || now?.claude !== "listening") break;
+      session = `${now.agent} is on it${now.doing ? `: ${now.doing}` : ""}`;
+      // It can say a few words before the real answer.
+      if (now.reply && now.reply !== reply) show((reply = now.reply));
+      draw();
+    }
+    session = "";
+    if (now?.posted > from) draw();
+    else show(`${now?.agent || "Claude"} stopped without an answer for your screen. Look in its session.`);
+  }
+
   const hands = {
     hear,
     show,
     draw,
     circled,
     close,
+    taken: () => taken,
+    follow,
+    // Where the pointer is.
+    over(x, y) {
+      const { left, top, right, bottom } = sign.getBoundingClientRect();
+      const now = x >= left && x < right && y >= top && y < bottom;
+      if (now === near) return;
+      near = now;
+      clearTimeout(rests);
+      rests = setTimeout(() => ((under = near), draw()), near ? 400 : 0);
+    },
     // The rest is for quick mode. What they said since its last picture:
     words() {
       const words = between.splice(0).join(" ");
@@ -322,12 +395,15 @@
       const mine = (asked = question && { question, choose });
       if (mine) setTimeout(() => mine === asked && choose(false), 30_000);
     },
-    // It wasn't for us. Until something was, they may still be finding out how this works.
+    // It wasn't for us. In their first minute, they may still be finding out how this works. Later it would only be in
+    // the way of whoever they talk to.
     left() {
       if (!request) return;
       request.left = true;
       begun = { words: `${request.before || ""} ${request.words}`.trim().slice(-200), at: performance.now() };
-      if (waiting) show(`${quoted(request.words, 60)} If that was for me, start with “Navi”.`);
+      if (!waiting || hinted || performance.now() - waiting > 60_000) return;
+      hinted = true;
+      show(`${quoted(request.words, 60)} If that was for me, start with “Navi”.`);
     },
     // Quick mode is done. If they said something else at the very end, that's next.
     free() {

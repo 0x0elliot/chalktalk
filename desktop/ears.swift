@@ -5,10 +5,15 @@
 //   {"sentence":3,"words":"Open the downloads.","from":2.1,"to":0.4}   what they said so far, at every pause, and
 //                                                                  how many seconds ago. No words: it was a noise
 //   {"or":["Stuff.","Stop."], …}                                   for a word or two, also what it could have been
+//   {"taken":true}                                                 another app has the microphone now: a call, or one
+//                                                                  that types what they say. Until {"taken":false},
+//                                                                  what they say is for that app and isn't put into words
 //   {"problem":"permission"}                                       and it ends
 // To try it with a recording, 16-bit samples, 16,000 a second:   ears - < talk.pcm
 import AVFoundation
+import CoreAudio
 import Speech
+import Synchronization
 
 let RATE = 16_000.0
 // It listens in steps of 20 ms. This much quiet is a pause, and this much ends the sentence.
@@ -18,9 +23,10 @@ let LONG = Int(30 * RATE)
 // The first sound of a word is often too soft to notice, so the words start a little earlier.
 let LEAD = Int(0.3 * RATE)
 
+let oneAtATime = NSLock()
 func tell(_ event: [String: Any]) {
   let line = try! JSONSerialization.data(withJSONObject: event, options: .sortedKeys)
-  FileHandle.standardOutput.write(line + Data("\n".utf8))
+  oneAtATime.withLock { FileHandle.standardOutput.write(line + Data("\n".utf8)) }
 }
 
 func end(_ problem: String) -> Never {
@@ -156,8 +162,37 @@ final class Microphone {
   }
 }
 
+/// Knows whether another program has a microphone running. macOS says who does, not what they hear.
+final class Others: PropertyListenerDelegate {
+  private let queue = DispatchQueue(label: "others")
+  private var programs: [AudioObjectID: AudioHardwareProcess] = [:]
+  private let taken = Atomic(false)
+  var listen: Bool { taken.load(ordering: .relaxed) }
+
+  init() {
+    let system = AudioHardwareSystem.shared
+    system.delegates.append(self)
+    try? system.addListener(forProperties: [PropertyAddress(kAudioHardwarePropertyProcessObjectList)], dispatchQueue: queue)
+    queue.sync { look() }
+  }
+
+  func propertiesChanged(properties: [AudioObjectPropertyAddress]) { look() }
+
+  private func look() {
+    let now = ((try? AudioHardwareSystem.shared.processes) ?? []).filter { (try? $0.pid) != getpid() }
+    programs = programs.filter { id, _ in now.contains { $0.id == id } }
+    for program in now where programs[program.id] == nil {
+      program.delegates.append(self)
+      try? program.addListener(forProperties: [PropertyAddress(kAudioProcessPropertyIsRunningInput)], dispatchQueue: queue)
+      programs[program.id] = program
+    }
+    let one = programs.values.contains { (try? $0.isRunningInput) == true }
+    if taken.exchange(one, ordering: .relaxed) != one { tell(["taken": one]) }
+  }
+}
+
 /// Follows the sound step by step. At every pause, the whole sentence so far goes to be recognized.
-func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer) async {
+func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer, beside others: Others?) async {
   typealias Sentence = (number: Int, sound: [Int16], from: TimeInterval, to: TimeInterval)
   let (pauses, pause) = AsyncStream.makeStream(of: Sentence.self)
   let clock = { ProcessInfo.processInfo.systemUptime }
@@ -169,7 +204,7 @@ func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer) async {
     }
   }
   var (meter, rest, sentence) = (Meter(), [Int16](), [Int16]())
-  var (number, from) = (0, 0.0)
+  var (number, from, theirs) = (0, 0.0, false)
   for await piece in sound {
     rest += piece
     while rest.count >= STEP {
@@ -178,11 +213,16 @@ func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer) async {
       sentence += step
       let event = meter.hear(step)
       if event == .starts || (event == .goesOn && sentence.count > LONG) {
-        (number, from, sentence) = (number + 1, clock(), sentence.suffix(LEAD))
+        (number, from, sentence, theirs) = (number + 1, clock(), sentence.suffix(LEAD), false)
       }
-      if event == .pauses { pause.yield((number, sentence, from, clock() - Double(PAUSE * STEP) / RATE)) }
-      else if event != nil { tell(["talking": true]) }
-      else if meter.over { sentence = sentence.suffix(LEAD) }
+      // An app that types what they say often lets go of the microphone right after their last word.
+      theirs = theirs || others?.listen == true
+      if event == .pauses {
+        if theirs { tell(["sentence": number, "words": ""]) }
+        else { pause.yield((number, sentence, from, clock() - Double(PAUSE * STEP) / RATE)) }
+      } else if event != nil {
+        if !theirs { tell(["talking": true]) }
+      } else if meter.over { sentence = sentence.suffix(LEAD) }
     }
   }
   pause.finish()
@@ -204,6 +244,7 @@ func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer) async {
       if !recording {
         do { try microphone.start() } catch { end("microphone") }
       }
+      let others = recording ? nil : Others()
       tell(["on": true])
       Thread.detachNewThread {
         // Whoever started us holds the other end. It closes when they want us to stop, and also when they end.
@@ -214,7 +255,7 @@ func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer) async {
         more.yield([Int16](repeating: 0, count: Int(RATE)))
         more.finish()
       }
-      await listen(to: sound, with: recognizer)
+      await listen(to: sound, with: recognizer, beside: others)
       exit(0)
     }
     // Nobody is there to talk to it when the screen is locked, but others may be.

@@ -249,6 +249,8 @@ async function serve(): Promise<void> {
       step: mine && s.thinkingSince ? s.step : 0,
       reply: mine ? s.reply : "",
       lesson: waiting(s) && forTab(s, tab),
+      // When its last answer came.
+      posted: s.postedAt,
       queued: s.queue.length,
     };
   }

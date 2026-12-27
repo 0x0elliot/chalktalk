@@ -415,14 +415,41 @@
           const clock = `${secs >= 60 ? `${Math.floor(secs / 60)}m ` : ""}${secs % 60}s`;
           showPill("#EF9F27", s.plan && s.plan.length ? `${who()} is thinking · ${clock}` : `${who()} is thinking${s.doing ? ` · ${s.doing}` : ""} · ${clock}`, s.plan || [], s.step || 0, s.reply || "");
         } else if (s.claude === "listening") showPill("#1D9E75", `${who()} is listening · your note is queued`);
-        else showPill("#888780", `No ${who()} session is listening · your note is saved · paste "${LISTEN}" into a Claude Code session`);
+        else if (SCREEN) return over(`${who()} stopped without an answer for your screen. Look in its session.`);
+        else if (pill) {
+          pill.remove();
+          pill = null;
+        }
         again(1500);
       })
       .catch(() => {
         if (!waiting) return;
-        showPill("#E24B4A", SAID ? "Chalktalk is off" : "Chalktalk is off · your note is on your clipboard");
+        showPill("#E24B4A", "Chalktalk is off · your note is on your clipboard");
         again(3000);
       });
+  }
+
+  // A line at the bottom, for as long as it takes to read it.
+  let line = null;
+  async function tell(text) {
+    if (line) line.remove();
+    const mine = (line = document.createElement("div"));
+    line.style.cssText =
+      "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;pointer-events:none";
+    line.textContent = text;
+    layer.append(line);
+    await new Promise((read) => setTimeout(read, 3000 + text.length * 50));
+    mine.remove();
+  }
+
+  // Nobody works on it, so nothing stays on their screen. In the desktop app, an answer that still comes opens by itself.
+  async function over(text) {
+    if (pill) pill.remove();
+    pill = null;
+    if (SCREEN) SCREEN.rest(true);
+    const mine = window.__sketchPoint;
+    await tell(text);
+    if (SCREEN && mine.active) SCREEN.done();
   }
 
   function settle(status) {
@@ -468,15 +495,6 @@
     ]
       .filter(Boolean)
       .join("\n");
-    const toast = document.createElement("div");
-    toast.style.cssText =
-      "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;pointer-events:none";
-    layer.append(toast);
-    const shown = (text) => {
-      if (window.__chalktalkHands) return window.__chalktalkHands.show(text);
-      toast.textContent = text;
-      setTimeout(() => toast.remove(), 4000);
-    };
     if (!SAID) navigator.clipboard.writeText(summary).catch(() => {});
     const pageText = SCREEN
       ? ((state.screen && state.screen.texts) || []).join("\n")
@@ -490,14 +508,12 @@
       .then((s) => {
         if (s.deliveredTo) window.__sketchSession = s.deliveredTo;
         if (s.agent) agent = s.agent;
-        shown(
-          s.claude === "thinking"
-            ? `${who()} is thinking. The answer will show here.`
-            : `Saved. No ${who()} session is listening; paste "${LISTEN}" into one and it picks this up.`,
-        );
-        waitForLesson(Date.now() + 60 * 60 * 1000);
+        if (SAID) return s.deliveredTo ? window.__chalktalkHands?.follow() : window.__chalktalkHands?.show(`No ${who()} session is listening.`);
+        if (s.deliveredTo) tell(`${who()} is thinking. The answer will show here.`);
+        else over(`Saved. No ${who()} session is listening; paste "${LISTEN}" into one and it picks this up.`);
+        if (s.deliveredTo || !SCREEN) waitForLesson(Date.now() + 60 * 60 * 1000);
       })
-      .catch(() => shown(SAID ? "Chalktalk is off, so nobody got that." : `Chalktalk is off. Your note is on your clipboard: paste it into ${who()}.`));
+      .catch(() => (SAID ? window.__chalktalkHands?.show("Chalktalk is off, so nobody got that.") : over(`Chalktalk is off. Your note is on your clipboard: paste it into ${who()}.`)));
   }
 
   function ask(grown = false) {

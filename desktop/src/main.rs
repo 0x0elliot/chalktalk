@@ -174,6 +174,9 @@ struct Act {
     clicks: Option<u32>,
     // Lines to scroll, down when positive.
     scroll: Option<i32>,
+    // Where the app is that it opens.
+    #[cfg(target_os = "macos")]
+    open: Option<String>,
 }
 
 fn key_for(name: &str) -> Option<Key> {
@@ -198,6 +201,11 @@ fn key_for(name: &str) -> Option<Key> {
 fn act(app: AppHandle, act: Act) -> Result<bool, String> {
     let Some(window) = overlay(&app) else { return Ok(false) };
     let state = app.state::<Overlay>();
+    // As if they clicked it in the Dock: one that's open already comes to the front. It takes no permission.
+    #[cfg(target_os = "macos")]
+    if let Some(path) = act.open {
+        return Ok(Command::new("/usr/bin/open").arg("-a").arg(path).status().is_ok_and(|status| status.success()));
+    }
     let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return Ok(false) };
     state.acting.store(true, Ordering::SeqCst);
     let _ = window.set_ignore_cursor_events(true);
@@ -380,8 +388,9 @@ fn give_back(window: WebviewWindow, state: tauri::State<Overlay>) {
 }
 
 // An answer can point at the Dock, the menu bar or an open menu, so it is drawn over them. The question
-// box stays under them.
+// box stays under them, unless hands-free is on: its sign is in the menu bar.
 const OVER_WINDOWS: isize = 3;
+const OVER_MENU_BAR: isize = 25;
 const OVER_MENUS: isize = 102;
 
 fn set_level(window: &WebviewWindow, _level: isize) {
@@ -680,6 +689,18 @@ fn come_over(window: &WebviewWindow) -> Option<Monitor> {
     let bottom = ((mp.y + ms.height as i32) - (area.position.y + area.size.height as i32)).max(0) as f64 / scale;
     let right = ((mp.x + ms.width as i32) - (area.position.x + area.size.width as i32)).max(0) as f64 / scale;
     let _ = window.eval(&format!("window.__chalktalkSafe = {{ top: {top:.0}, right: {right:.0}, bottom: {bottom:.0}, left: {left:.0} }}"));
+    // Newer MacBooks have their camera in the middle of the menu bar, and nothing shows there.
+    #[cfg(target_os = "macos")]
+    {
+        let w = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Ok(ns) = w.ns_window() else { return };
+            let screen: Option<objc2::rc::Retained<objc2_app_kit::NSScreen>> = unsafe { objc2::msg_send![ns as *mut objc2::runtime::AnyObject, screen] };
+            if screen.is_some_and(|screen| screen.safeAreaInsets().top > 0.0) {
+                let _ = w.eval("window.__chalktalkSafe.camera = true");
+            }
+        });
+    }
     Some(monitor)
 }
 
@@ -707,6 +728,24 @@ fn take_in(app: &AppHandle, monitor: &Monitor) {
     });
 }
 
+/// Shows our window. On a Mac, their app stays in front and keeps the keyboard.
+fn show_beside(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let shown = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns) = shown.ns_window() {
+                let _: () = unsafe { objc2::msg_send![ns as *mut objc2::runtime::AnyObject, orderFrontRegardless] };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 fn show(app: &AppHandle, mode: &str) {
     let Some(window) = overlay(app) else { return };
     let state = app.state::<Overlay>();
@@ -714,9 +753,15 @@ fn show(app: &AppHandle, mode: &str) {
     let Some(monitor) = come_over(&window) else { return };
     take_in(app, &monitor);
     let _ = window.set_ignore_cursor_events(false);
-    set_level(&window, OVER_WINDOWS);
-    let _ = window.show();
-    let _ = window.set_focus();
+    // The sign of hands-free stays in sight.
+    set_level(&window, if listening() { OVER_MENU_BAR } else { OVER_WINDOWS });
+    // An answer opens when it's ready. They may be typing somewhere by then.
+    if mode == "lesson" {
+        show_beside(&window);
+    } else {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
     state.showing.store(true, Ordering::SeqCst);
     let _ = window.eval(&format!("window.__chalktalkMode = {mode:?}; window.__chalktalkStart && window.__chalktalkStart()"));
 }
@@ -739,7 +784,7 @@ fn hide(app: &AppHandle) {
     state.showing.store(false, Ordering::SeqCst);
     if listening() {
         // The sign that the microphone is on stays.
-        set_level(&window, OVER_WINDOWS);
+        set_level(&window, OVER_MENU_BAR);
         let _ = window.set_ignore_cursor_events(true);
     } else {
         let _ = window.hide();
@@ -786,6 +831,10 @@ fn start_helper() -> Option<Child> {
 /// watches our end of its stdin.
 #[cfg(target_os = "macos")]
 static EARS: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Hands-free is on, and another app has the microphone: they are on a call, or it types what they say.
+/// Nothing of ours starts to talk then.
+static TAKEN: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]
 fn listening() -> bool {
@@ -843,14 +892,8 @@ fn start_listening(app: &AppHandle) -> Option<()> {
     if !app.state::<Overlay>().showing.load(Ordering::SeqCst) {
         come_over(&window);
         let _ = window.set_ignore_cursor_events(true);
-        set_level(&window, OVER_WINDOWS);
-        // Their app stays in front and keeps the keyboard.
-        let shown = window.clone();
-        let _ = window.run_on_main_thread(move || {
-            if let Ok(ns) = shown.ns_window() {
-                let _: () = unsafe { objc2::msg_send![ns as *mut objc2::runtime::AnyObject, orderFrontRegardless] };
-            }
-        });
+        set_level(&window, OVER_MENU_BAR);
+        show_beside(&window);
     }
     tell_page(app, "{}");
     let app = app.clone();
@@ -858,8 +901,12 @@ fn start_listening(app: &AppHandle) -> Option<()> {
         let mut problem = false;
         for line in BufReader::new(heard).lines().map_while(Result::ok) {
             problem |= line.contains("\"problem\"");
+            if line.contains("\"taken\"") {
+                TAKEN.store(line.contains("true"), Ordering::SeqCst);
+            }
             tell_page(&app, &line);
         }
+        TAKEN.store(false, Ordering::SeqCst);
         // It ended by itself: something is wrong, or the screen was locked.
         let mut ears = EARS.lock().unwrap();
         if ears.as_ref().map(Child::id) != Some(id) {
@@ -1031,7 +1078,7 @@ fn watch_for_lessons(app: AppHandle) {
             std::thread::sleep(Duration::from_secs(3));
         }
         std::thread::sleep(Duration::from_millis(1500));
-        if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
+        if app.state::<Overlay>().showing.load(Ordering::SeqCst) || TAKEN.load(Ordering::SeqCst) {
             continue;
         }
         let Some(session) = waiting_lesson() else { continue };

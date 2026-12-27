@@ -1,5 +1,6 @@
 // The fast first answer. One Claude Haiku process stays open and looks at the screen: it answers,
 // points, does the next click, or hands the question to the coding agent, in a second or two.
+import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 
 const MODEL = "claude-haiku-5-5";
@@ -54,12 +55,14 @@ Line 2 is plain spoken words, one sentence of about ten words. Use up to three s
 - On DONE, say how things are now: "Quiet hours is on."`;
 
 export type Move = {
-  move: "show" | "say" | "click" | "doubleclick" | "type" | "replace" | "key" | "scroll" | "wait" | "done" | "start" | "pass" | "ignore";
+  move: "show" | "say" | "click" | "doubleclick" | "type" | "replace" | "key" | "app" | "scroll" | "wait" | "done" | "start" | "pass" | "ignore";
   x?: number;
   y?: number;
   name?: string;
   text?: string;
   key?: string;
+  // Where the app is that it opens.
+  path?: string;
   up?: boolean;
   confirm?: boolean;
   say: string;
@@ -86,7 +89,7 @@ export type Look = {
 };
 
 export function readMove(reply: string): Move {
-  const verb = /^(SHOW|SAY|CLICK|DOUBLECLICK|TYPE|REPLACE|KEY|SCROLL|WAIT|DONE|START|PASS|IGNORE)\b\s*(.*)$/;
+  const verb = /^(SHOW|SAY|CLICK|DOUBLECLICK|TYPE|REPLACE|KEY|APP|SCROLL|WAIT|DONE|START|PASS|IGNORE)\b\s*(.*)$/;
   // Now and then it makes up a move, such as SEND "Send" 1615,1002. That is a press.
   const press = (l: string) => (verb.test(l) ? l : l.replace(/^[A-Z]+(?=\s+"[^"]*"\s*\d+\s*,\s*\d+)/, "CLICK"));
   const lines = reply.trim().split("\n").map((l) => press(l.trim())).filter(Boolean);
@@ -103,6 +106,7 @@ export function readMove(reply: string): Move {
   const typing = move.move === "type" || move.move === "replace";
   if (typing) move.text = after.replace(/^"(.*)"$/, "$1");
   else if (move.move === "key") move.key = after;
+  else if (move.move === "app") move.name ??= /^"([^"]*)"/.exec(after)?.[1] ?? after;
   else if (move.move === "scroll") move.up = /^up\b/i.test(after);
   if (move.move === "pass" || move.move === "ignore") move.say = "";
   // Typing sends nothing by itself; the click or key that does comes next. They are asked about that one
@@ -236,6 +240,41 @@ const TALKING = /^(please |can you |could you )?(tell|ask|reply|respond|answer|s
 const CARD = /\bcard\b(?=(?:\D*\d){12})/i;
 const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
+// The apps on this Mac: each one's name, and where it is. Elsewhere it doesn't open any.
+async function apps(): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  if (process.platform !== "darwin") return found;
+  const look = async (folder: string, deeper: boolean): Promise<void> => {
+    for (const name of await readdir(folder).catch(() => [])) {
+      if (name.endsWith(".app")) found.set(name.slice(0, -4), `${folder}/${name}`);
+      else if (deeper && !name.includes(".")) await look(`${folder}/${name}`, false);
+    }
+  };
+  for (const folder of ["/System/Applications", "/Applications", `${homedir()}/Applications`]) await look(folder, true);
+  return found.set("Finder", "/System/Library/CoreServices/Finder.app");
+}
+
+// What they want opened: "Can you open Google Chrome for me?" gives google and chrome.
+const OPEN = /^(?:(?:um|uh|oh|so|and|then|now|ok|okay|hey|please|just|can|could|would|will|you) )*(?:open|launch|start|bring up|pull up|(?:switch|go|take me)(?: back| over)? to)(?: (?:up|the|my|a|an))* (.+?)(?: (?:app|window|for|and|on|in|at|to|with|please|now|again)\b.*)?$/;
+const parts = (text: string) => text.toLowerCase().replace(/['’]/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+// A Mac spells names by ear, "Whisper Flow" for Wispr Flow. These come out the same.
+const sounds = (word: string) => word[0] + word.slice(1).replace(/[aeiouyhw]|(.)(?=\1)/g, "");
+const wanted = (text: string) => text.split(/[.,!?]\s+/).map((part) => OPEN.exec(parts(part).join(" "))?.[1]).find(Boolean)?.split(" ").filter((word) => word !== "app");
+
+// It hears of apps only when they name one. With a move for them among the others it began to type full stops, with the
+// list of them in every request it missed four targets in fifty more, and with every app that shares a word with what
+// they said, "print it" was about Print Center. Part of a name will do to open one: nobody says "Google Chrome".
+function named(known: Map<string, string>, text: string): string[] {
+  const [words, open] = [parts(text), wanted(text)];
+  // It also writes "What's app" and "face time".
+  const said = new Set([...words, ...words.map((word, i) => word + words[i + 1])]);
+  return [...known.keys()].filter((name) => {
+    const own = parts(name).filter((word) => word !== "app" && word !== "apps");
+    return own.length && (own.every((word) => said.has(word)) || (open?.length && open.every((word) => own.some((theirs) => sounds(theirs) === sounds(word)))));
+  });
+}
+const openable = (names: string[]) => `Apps on this Mac with such a name: ${names.join(", ")}. So you have one more move, which opens an app or brings it to the front:\nAPP "${names[0]}"\nIt is only for that very app. If they want a different one, SAY you can't find it. What they want on the screen in front of them, you do as always.`;
+
 // Something they said lately, and the answer. There is none if it wasn't for us, or was dropped for something newer.
 type Said = { at: number; ask: string; before?: string; heard?: string; say?: string };
 const whole = ({ ask, before, heard }: Said) => ask + (before ? ` (And just before that: ${before})` : "") + (heard ? ` Then the microphone heard:${heard}` : "");
@@ -268,6 +307,9 @@ export class Quick {
     this.ready();
     const eye = this.eye!;
     const words = [];
+    const known = await apps();
+    const names = named(known, ask != null ? `${before ?? ""} ${ask}` : (heard ?? ""));
+    if (names.length) words.push(openable(names));
     if (ask != null) {
       eye.drop();
       // Every request starts clean: old pictures slow it down, and a refusal makes it timid about
@@ -299,11 +341,19 @@ export class Quick {
         { type: "text", text: words.join("\n") },
       ], true),
     );
+    const where = () => [...known].find(([name]) => bare(name) === bare(move.name ?? ""));
     let slip = "";
     if (EXAMPLES.has(`${move.x},${move.y}`)) slip = "That place is from the examples, not from this picture. Look again.";
     else if (last && move.text && TALKING.test(last.ask) && bare(move.text) === bare(last.ask)) slip = "That types their whole request to you. The same move again, with only the words that belong in the field.";
     else if (move.text === "") slip = "That has no words to type. The same move again, with the words after the place.";
+    else if (move.move === "app" ? !where() : known.size && !names.length && ["pass", "say"].includes(move.move) && wanted(ask ?? ""))
+      slip = `One more thing to know. These apps are on this Mac: ${[...known.keys()].join(", ")}. If one of them is what they want, or has what they want in it, such as a folder or their mail, your move is APP with its name, like this:\nAPP "Finder"\nIf they want an app that isn't there, SAY you can't find it. If this isn't about an app, the same move as before.`;
     if (slip) move = readMove(await eye.ask([{ type: "text", text: slip }], true));
+    if (move.move === "app") {
+      const found = where();
+      if (found) [move.name, move.path] = found;
+      else move = { move: "say", say: `I can't find an app called ${move.name}.` };
+    }
     // A card number does the other half no good either, so it stays here.
     if (last && move.move === "pass" && CARD.test(whole(last))) move = { move: "say", say: "Card details are yours to type." };
     if (last && move.move !== "ignore") last.say = move.say || last.say || "";

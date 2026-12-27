@@ -36,6 +36,7 @@
       let pointer = { x: -1, y: -1 };
       window.__chalktalkHit = (x, y) => {
         pointer = { x, y };
+        if (window.__chalktalkHands) window.__chalktalkHands.over(x, y);
         const el = document.elementFromPoint(x, y);
         const now = Boolean(el) && el !== document.documentElement && el !== document.body;
         if (now === hit) return;
