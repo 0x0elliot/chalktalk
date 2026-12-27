@@ -216,9 +216,9 @@ up when there is something to read, and when you rest the pointer on it.
 - **"Actually, make it monthly."** You can talk while it works or speaks. It goes quiet, listens, and goes on
   from there.
 - **"Yes."** or **"No."** answers it when it asks before a final press, or before it changes your files. After half a
-  minute without an answer it drops the question. For your files you can still say "Navi, yes, do that" later. Right
-  after somebody asks you something, a "yes" is for them and not for Navi. But it can't tell voices apart, so a "yes"
-  out of nowhere from somebody next to you counts too.
+  minute without an answer it drops the question. For your files you can still say "Navi, yes, do that" later. When
+  you've just been talking to somebody, it works out from the words who a "yes" was for. But it can't tell voices
+  apart, so a "yes" out of nowhere from somebody next to you counts too.
 - **"Stop."** ends what it is doing. So does moving the mouse or typing. What it looks into in the background only
   stops when you say **"Navi, stop."**
 - **"Stop listening."** turns hands-free off, and so does ⌃⌥H.

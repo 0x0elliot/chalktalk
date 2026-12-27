@@ -45,7 +45,7 @@
   // only words from the question and these. Answers true, false, or null when they said something else.
   const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|do (it|that)|go|absolutely|definitely|of course|please do|that s (right|fine|good|correct)|looks (good|right|fine))\b/;
   const NO = /\b(no|nope|nah|not|don t|never|stop|wait|cancel|hold|leave)\b/;
-  const SMALL = "yes yeah yep yup sure ok okay do go ahead on for it absolutely definitely of course please that s right fine good correct looks alright all great perfect cool well no nope nah not don t never mind stop wait cancel hold leave yet now just and then the to them him her thanks thank you oh".split(" ");
+  const SMALL = "yes yeah yep yup sure ok okay do go ahead on for it absolutely definitely of course please that s right fine good correct looks alright all great perfect cool well um uh hm hmm no nope nah not don t never mind stop wait cancel hold leave yet now just and then the to them him her thanks thank you oh".split(" ");
   // The Mac writes "2" and "1st".
   const NUMBERS = { 1: "one", 2: "two", 3: "three", "1st": "first", "2nd": "second", "3rd": "third" };
   const spoken = (text) => plain(text).split(" ").map((word) => NUMBERS[word] ?? word);
@@ -57,6 +57,13 @@
     if (NO.test(said.join(" "))) return false;
     const verbs = [...question.toLowerCase().matchAll(/(?:^|[.!?]\s+|\s["“])(\p{L}+)/gu)].map((found) => found[1]);
     return YES.test(said.join(" ")) || verbs.includes(said.find((word) => !SMALL.includes(word))) || null;
+  }
+
+  // Whether this is about something else than the other text. To say that one again, or a part of it, isn't.
+  function apart(words, other) {
+    const known = new Set(spoken(other));
+    const all = spoken(words);
+    return words !== "" && all.filter((word) => !known.has(word)).length > all.length / 3;
   }
 
   let on = false;
@@ -78,7 +85,9 @@
   const lately = () => (begun && performance.now() - begun.at < 20_000 ? begun.words : "");
   // What they said since quick mode's last picture.
   let between = [];
-  // A question that waits for their answer: { question, choose, offer: whether it can also be answered later }
+  // What was said so far in the sentence that goes on, and what was heard before it that may not have been for us.
+  let saying = { sentence: 0, words: "", before: "" };
+  // A question that waits for their answer: { question, choose, offer: when it can also be answered later, all we said }
   let asked = null;
   // Said before the circle it's about was finished: { point, words, sentence }
   let held = null;
@@ -264,6 +273,9 @@
     const grows = request && request.sentence === sentence && !(work && work.told.length);
     // What it heard shows while it works for them or waits for a yes. Talk among others is nothing to read.
     if (!stop && ((asked && !asked.offer) || (work && !work.judging && !grows))) show(quoted(spelled(last.words), 90));
+    const judging = request && work && work.judging;
+    if (saying.sentence !== sentence) saying = { sentence, words: "", before: judging ? [request.before, request.words, ...between].join(" ").trim() : lately() };
+    saying.words = `${saying.words} ${words}`.trim();
     if (JUST_NAME.test(plain(last.words))) return greet();
     const call = called(last.words);
     const point = window.__sketchPoint;
@@ -273,16 +285,9 @@
     }
     if (asked) {
       const { question, choose, offer } = asked;
-      // They may be talking to somebody. After a question there, a yes or a no answers that. After anything else, quick mode
-      // finds out who it's for.
-      const judging = work && work.judging;
-      const before = call != null ? "" : judging ? [request.words, ...between].join(" ") : lately();
-      if (!stop && /\?$/.test(before) && decide(words, "") !== null) {
-        if (judging) request.words += ` ${words}`;
-        else begun = { words: `${before} ${words}`, at: performance.now() };
-        return;
-      }
-      const yes = stop ? false : before ? null : decide(words, question);
+      const yes = stop ? false : decide(offer ? (call ?? saying.words) : words, question);
+      // They may be talking to somebody, who has just asked them something too. Quick mode finds out who a yes is for.
+      if (yes !== null && !stop && offer && call == null && apart(saying.before, offer)) return begin(saying.words, sentence, { before: saying.before, whole: true });
       // Anything but a yes or a no to an offer is a sentence like any other.
       if (yes !== null || !offer) {
         if (yes === null) between.push(words);
@@ -333,11 +338,12 @@
     [held, between] = [null, []];
   }
 
-  // sure: it was for us, with or without our name in it.
-  async function begin(heard, sentence, { sure = false, before = lately(), grown = false } = {}) {
+  // sure: it was for us, with or without our name in it. whole: what came before belongs to it. As one text, it can tell much
+  // better who a "yes" at the end was for.
+  async function begin(heard, sentence, { sure = false, before = lately(), grown = false, whole = false } = {}) {
     const words = called(heard) || heard;
     sure ||= words !== heard;
-    const mine = (request = { sentence, words, before, again: (longer) => begin(longer, sentence, { sure, before, grown: true }) });
+    const mine = (request = { sentence, words, before, again: (longer) => begin(longer, sentence, { sure, before, grown: true, whole }) });
     // An offer stays up until it's clear that this is for us.
     if (asked && !asked.offer) asked = null;
     [begun, between, calledAt] = [null, [], -Infinity];
@@ -345,7 +351,7 @@
     const first = waiting && Math.ceil((performance.now() - waiting) / 1000);
     who().catch(() => {});
     if (!window.__chalktalkQuick) await load("quick.js");
-    window.__chalktalkQuick.answer({ ask: words, spoken: true, overheard: !sure, before, grown, first, agent: () => agent, handOver: (told) => handOver(mine, told) });
+    window.__chalktalkQuick.answer({ ask: whole ? `${before} ${words}` : words, spoken: true, overheard: !sure, before: whole ? "" : before, grown, first, agent: () => agent, handOver: (told) => handOver(mine, told) });
     draw();
     while (window.__chalktalkQuick.work()?.judging) await sleep(100);
     if (request === mine && !mine.left) waiting = 0;
@@ -417,7 +423,7 @@
       return between.length > 0;
     },
     // Lets them answer a question out loud. After half a minute, a "yes" would be for somebody else.
-    ask(question, choose, offer = false) {
+    ask(question, choose, offer = "") {
       const mine = (asked = question && { question, choose, offer });
       if (mine) setTimeout(() => mine === asked && choose(false), 30_000);
     },

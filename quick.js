@@ -511,7 +511,7 @@
     if (mine !== turn) return;
     // Without the "Shall I", so that it begins with what it would do. What comes before the question is no part of it:
     // somebody who repeats that hasn't said yes.
-    if (hands && offer) hands.ask(offer.replace(/^.*?\b(?:i|to) /i, ""), (yes) => (yes ? agree() : close()), true);
+    if (hands && offer) hands.ask(offer.replace(/^.*?\b(?:i|to) /i, ""), (yes) => (yes ? agree() : close()), say);
     return finish(mine, say, spot, buttons, Boolean(hands && hands.talking()), offer ? 20_000 : HOLD_MS);
   }
 

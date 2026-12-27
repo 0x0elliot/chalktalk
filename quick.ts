@@ -341,7 +341,6 @@ export class Quick {
       words.push(overheard ? `${OVERHEARD}${first && first < 60 ? FIRST(first) : ""}\nThe microphone heard: ${ask}` : called ? `They say to you, out loud: ${ask}\n${CALLED}` : `They say: ${ask}`);
       // People stop to think in the middle of a sentence.
       if (before) words.push(`Just before that it heard, and you left it alone: ${before}`, "If that was the start of the same sentence, take the two together. If they say the same thing again, it is for you.");
-      if (before && overheard && /\?$/.test(this.past.at(-1)?.say ?? "")) words.push("A yes or a no can be an answer to that, and then it isn't for you.");
       this.past.push({ at: Date.now(), ask, before });
     }
     const last = this.past.at(-1);
