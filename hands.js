@@ -238,7 +238,8 @@
     const [now, old] = [performance.now(), last];
     const ended = now - to * 1000;
     last = { sentence, words };
-    const grew = old.sentence === sentence && old.words && `${plain(words)} `.startsWith(`${plain(old.words)} `);
+    // Our name can be spelled another way the second time.
+    const grew = old.sentence === sentence && old.words && `${plain(spelled(words))} `.startsWith(`${plain(spelled(old.words))} `);
     if (!grew) return theirs(words, now - from * 1000, ended);
     return theirs(words.split(/\s+/).slice(old.words.split(/\s+/).length).join(" "), starts.findLast((at) => at < ended) ?? ended, ended);
   }
