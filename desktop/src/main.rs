@@ -1154,6 +1154,33 @@ fn follow_cursor(app: AppHandle) {
     });
 }
 
+fn hotkeys() -> Vec<&'static str> {
+    let mut hotkeys = vec![HOTKEY, VOICE_HOTKEY, ASK_HOTKEY];
+    #[cfg(target_os = "macos")]
+    if ears().is_some() {
+        hotkeys.push(HANDS_HOTKEY);
+    }
+    hotkeys
+}
+
+/// While our menu is open, macOS holds back every press of a hotkey, and lets them all go at once when it closes: two of
+/// them turned hands-free on and right off again. So they rest that long, and the menu's own keys do the same.
+#[cfg(target_os = "macos")]
+fn rest_hotkeys_under_menu(app: &AppHandle) {
+    use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    for (moment, open) in unsafe { [(NSMenuDidBeginTrackingNotification, true), (NSMenuDidEndTrackingNotification, false)] } {
+        let app = app.clone();
+        let change = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+            for hotkey in hotkeys() {
+                let _ = if open { app.global_shortcut().unregister(hotkey) } else { app.global_shortcut().register(hotkey) };
+            }
+        });
+        // For as long as we run.
+        std::mem::forget(unsafe { NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(moment), None, None, &change) });
+    }
+}
+
 /// Login and a double-click can both open us, and two copies would both answer the hotkey.
 fn already_open() -> bool {
     let Ok(lock) = std::fs::File::create(config_path().with_file_name("desktop.lock")) else { return false };
@@ -1200,10 +1227,16 @@ fn main() {
                 std::thread::spawn(move || ask_for_access(access));
             }
 
-            let label = if cfg!(target_os = "macos") { "Explain something  ⌃⌥C" } else { "Explain something  Ctrl+Alt+C" };
-            let explain = MenuItemBuilder::with_id("explain", label).build(app)?;
-            let ask_label = if cfg!(target_os = "macos") { "Just ask  ⌃⌥A" } else { "Just ask  Ctrl+Alt+A" };
-            let ask = MenuItemBuilder::with_id("ask", ask_label).build(app)?;
+            // A Mac shows an item's keys itself, and they work while the menu is open.
+            let item = |id: &str, label: &str, keys: &str| {
+                if cfg!(target_os = "macos") {
+                    MenuItemBuilder::with_id(id, label).accelerator(keys).build(app)
+                } else {
+                    MenuItemBuilder::with_id(id, format!("{label}  {keys}")).build(app)
+                }
+            };
+            let explain = item("explain", "Explain something", "Ctrl+Alt+C")?;
+            let ask = item("ask", "Just ask", "Ctrl+Alt+A")?;
             let current = current_voice();
             let voices = VOICES
                 .iter()
@@ -1214,7 +1247,7 @@ fn main() {
             let quit = MenuItemBuilder::with_id("quit", "Quit Chalktalk").build(app)?;
             let mut menu = MenuBuilder::new(app).item(&explain).item(&ask);
             #[cfg(target_os = "macos")]
-            let hands = ears().map(|_| CheckMenuItemBuilder::with_id("hands-free", "Hands-free  ⌃⌥H").build(app)).transpose()?;
+            let hands = ears().map(|_| CheckMenuItemBuilder::with_id("hands-free", "Hands-free").accelerator("Ctrl+Alt+H").checked(false).build(app)).transpose()?;
             #[cfg(target_os = "macos")]
             if let Some(item) = &hands {
                 menu = menu.item(item);
@@ -1279,13 +1312,11 @@ fn main() {
                     })
                     .build(),
             )?;
-            app.global_shortcut().register(HOTKEY)?;
-            app.global_shortcut().register(VOICE_HOTKEY)?;
-            app.global_shortcut().register(ASK_HOTKEY)?;
-            #[cfg(target_os = "macos")]
-            if ears().is_some() {
-                app.global_shortcut().register(HANDS_HOTKEY)?;
+            for hotkey in hotkeys() {
+                app.global_shortcut().register(hotkey)?;
             }
+            #[cfg(target_os = "macos")]
+            rest_hotkeys_under_menu(app.handle());
 
             follow_cursor(app.handle().clone());
             Ok(())
