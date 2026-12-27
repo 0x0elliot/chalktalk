@@ -257,9 +257,10 @@ Clicking Chalktalk on a page you asked about before offers **Replay** for recent
 
 Chalktalk speaks with [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en), a small open voice model
 that runs on your machine, free and offline. It downloads once into `~/.chalktalk/phonon` (about 65 MB).
-It speaks English only. For five minutes after you use it, it stays loaded (about 330 MB) so that the next
-answer starts at once. On a busy computer it starts later, as soon as it can finish without breaking up. The words
-are on screen right away.
+It speaks English only. For five minutes after you use it, it stays loaded (about 300 MB) so that the next
+answer starts at once. On a Mac with an Apple chip it runs on the graphics chip, and once it's loaded, a busy Mac
+hardly slows it down. Other computers use the processor. When that's busy, it starts later, as soon as it can finish
+without breaking up. The words are on screen right away.
 
 Pick the voice under **Voice** in Chalktalk's menu: **Navi** or **Easton**. **⌃⌥V** on a Mac
 (**Ctrl+Alt+V** elsewhere) goes to the next one. Whatever Chalktalk says next uses it.
@@ -322,8 +323,8 @@ you pick, and each answer only plays in the tab that asked.
   rebuild`).
 - **Nothing happens after Cmd+Enter**: Chrome's "reach apps on this device" prompt was dismissed; allow
   it in the site settings (the icon left of the address bar).
-- **It shows the words but says nothing**: run `cd ~/chalktalk && bun install`, then
-  `echo Hello | bun voice.ts > /dev/null`, which says what is wrong with the voice.
+- **It shows the words but says nothing**: run `cd ~/chalktalk && bun install`, then `bun voice.ts`, which says
+  what is wrong with the voice.
 - **No sound on a web page**: click once anywhere on the page, then press Replay; browsers only play sound
   after a click.
 

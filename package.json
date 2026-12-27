@@ -4,6 +4,7 @@
   "type": "module",
   "dependencies": {
     "@iconify-json/lucide": "1.2.151",
+    "bun-webgpu": "0.1.7",
     "d3-geo": "3.1.2",
     "phonon-tts": "0.10.2",
     "three": "0.187.0",

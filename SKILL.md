@@ -16,7 +16,7 @@ Use its absolute path in every command, so the skill works from any folder and a
 Files: `check.ts` lints a lesson in 20 ms, `bench.ts` times the loop, `engine.js` draws (boxes, arrows, logos, thought bubbles,
 code with circled lines). `point.js` is the layer that lets the user circle something on a live page. `listen.ts` runs the local helper and the
 waiter that wakes you. `quick.ts` and `quick.js` are the fast half, which answers short questions before
-they reach you. `coder.ts` is a Claude Code that the helper starts itself when no session listens. `hands.js` and `desktop/ears.swift` are hands-free, where the user just talks. `explain.js` plays a lesson back on their page. `voice.ts` is the voice, and
+they reach you. `coder.ts` is a Claude Code that the helper starts itself when no session listens. `hands.js` and `desktop/ears.swift` are hands-free, where the user just talks. `explain.js` plays a lesson back on their page. `voice.ts` is the voice, `chip.ts` runs it on a Mac's graphics chip, and
 `narrate.ts` records a lesson with it. `bookmarklet.ts` makes the bookmark. `page.html` is a full-page
 fallback for drawing over an image. Read the ones you need before the first lesson of a session.
 

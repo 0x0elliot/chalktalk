@@ -458,11 +458,15 @@ async function serve(): Promise<void> {
           return json({ ok: true }, 200, headers);
         }
         if (req.method === "POST" && pathname === "/say") return new Response(voice.say(await req.text()), { headers });
+        // Hands-free, no hotkey says that a question is coming. Somebody who starts to talk may be asking one.
+        if (req.method === "POST" && pathname === "/ready" && desktop) {
+          voice.ready();
+          return json({ ok: true }, 200, headers);
+        }
         // Only the desktop app can show it the screen and carry out what it says.
         if (req.method === "POST" && pathname === "/quick") {
           if (!desktop) return json({ error: "the desktop app only" }, 403, headers);
           try {
-            // Hands-free, no hotkey says that one is coming. The voice loads while the model thinks.
             voice.ready();
             return json(await quick.look(JSON.parse(await req.text()) as Look), 200, headers);
           } catch (e) {

@@ -222,6 +222,8 @@
       starts.splice(0, starts.length - 4);
       starts.push(performance.now() - 100);
       if (window.Chalktalk) window.Chalktalk.hush();
+      // On a busy computer, loading the voice takes a few seconds.
+      fetch(`${BASE}/ready`, { method: "POST" });
     } else if (event.sentence) {
       talking = false;
       const words = fresh(event);

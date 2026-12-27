@@ -317,7 +317,10 @@
   }
 
   async function play(sound, whole, to, before, news) {
-    const reader = (await sound).body.getReader();
+    const { ok, body } = await sound;
+    // What comes then isn't sound, and would be a loud noise.
+    if (!ok) throw new Error("The voice has a problem.");
+    const reader = body.getReader();
     let since = performance.now();
     await before;
     let left = new Uint8Array(0);
