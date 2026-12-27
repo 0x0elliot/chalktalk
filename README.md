@@ -258,7 +258,8 @@ Clicking Chalktalk on a page you asked about before offers **Replay** for recent
 Chalktalk speaks with [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en), a small open voice model
 that runs on your machine, free and offline. It downloads once into `~/.chalktalk/phonon` (about 65 MB).
 It speaks English only. For five minutes after you use it, it stays loaded (about 330 MB) so that the next
-answer starts at once.
+answer starts at once. On a busy computer it starts later, as soon as it can finish without breaking up. The words
+are on screen right away.
 
 Pick the voice under **Voice** in Chalktalk's menu: **Navi** or **Easton**. **⌃⌥V** on a Mac
 (**Ctrl+Alt+V** elsewhere) goes to the next one. Whatever Chalktalk says next uses it.

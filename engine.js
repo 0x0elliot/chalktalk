@@ -280,18 +280,25 @@
     return all.sort((a, b) => score(b) - score(a))[0] || null;
   }
 
-  // Chalktalk's own voice. The helper sends the sound while it's still being made, so it starts at once.
+  // Chalktalk's own voice. The helper sends the sound while it's still being made, so it starts at once. On a busy
+  // computer it's made slower than it's spoken. Then it starts as soon as the rest can follow without a gap.
   // Things are said one after another, and hush() drops them all.
   const SPEECH_RATE = 24000;
+  // This many seconds of sound are there before it starts, and what's still to come may come this much slower than so far.
+  const HEAD_START = 0.3;
+  const CARE = 1.4;
   let speaker = null;
   let mouth = null;
   let leave = null;
   let arrived = Promise.resolve();
   let quietAt = 0;
 
-  // Resolves to whether all of it was heard. begins: told in how many milliseconds the sound starts, once that's clear. On a
-  // busy computer it can take a while.
-  async function say(url, words, begins = () => {}) {
+  // About how many seconds it takes to say this. Numbers and signs take longer than they look.
+  const length = (words) => 1.1 + words.length * 0.055 + (words.match(/[\d$€£%&@#/_=+]|\.(?=\S)/g) || []).length * 0.3;
+
+  // Resolves to whether all of it was heard. With every bit of sound that comes, news is told when the first is heard: a time
+  // like performance.now(), or Infinity as long as that isn't clear.
+  async function say(url, words, news = () => {}) {
     speaker ??= new (global.AudioContext || global.webkitAudioContext)({ sampleRate: SPEECH_RATE });
     if (speaker.state === "suspended") speaker.resume().catch(() => {});
     if (!mouth) {
@@ -303,17 +310,33 @@
     }
     const [mine, before] = [mouth, arrived];
     const sound = fetch(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: words, signal: leave.signal });
-    arrived = play(sound, mine, before, begins).catch(() => {});
+    arrived = play(sound, length(words), mine, before, news).catch(() => {});
     await arrived;
     while (mine === mouth && speaker.currentTime < quietAt) await new Promise((r) => setTimeout(r, 40));
     return mine === mouth;
   }
 
-  async function play(sound, to, before, begins) {
+  async function play(sound, whole, to, before, news) {
     const reader = (await sound).body.getReader();
+    let since = performance.now();
     await before;
     let left = new Uint8Array(0);
-    let first = true;
+    let from = Infinity;
+    // The sound that waits. In seconds: how much that is, how much came in all, and how much of it before since.
+    let kept = [];
+    let [held, came, base] = [0, 0, 0];
+    const start = () => {
+      if (quietAt < speaker.currentTime) quietAt = speaker.currentTime + 0.02;
+      from = Math.min(from, performance.now() + (quietAt - speaker.currentTime) * 1000);
+      for (const piece of kept) {
+        const source = speaker.createBufferSource();
+        source.buffer = piece;
+        source.connect(to);
+        source.start(quietAt);
+        quietAt += piece.duration;
+      }
+      [kept, held] = [[], 0];
+    };
     for (let next = await reader.read(); !next.done; next = await reader.read()) {
       const bytes = new Uint8Array(left.length + next.value.length);
       bytes.set(left);
@@ -323,16 +346,21 @@
       if (!samples) continue;
       const piece = speaker.createBuffer(1, samples, SPEECH_RATE);
       piece.copyToChannel(new Float32Array(bytes.buffer, 0, samples), 0);
-      const source = speaker.createBufferSource();
-      source.buffer = piece;
-      source.connect(to);
-      // A short head start, so a piece that comes late leaves no gap.
-      if (quietAt < speaker.currentTime) quietAt = speaker.currentTime + 0.08;
-      if (first) begins((quietAt - speaker.currentTime) * 1000);
-      first = false;
-      source.start(quietAt);
-      quietAt += piece.duration;
+      const ahead = Math.max(0, quietAt - speaker.currentTime);
+      const speaking = from < Infinity && ahead > 0;
+      // It ran dry, so the computer got slower. How fast the sound came before that says nothing any more.
+      if (from < Infinity && !speaking && !kept.length) [since, base] = [performance.now(), came];
+      const pace = ((came - base) * 1000) / (performance.now() - since);
+      kept.push(piece);
+      held += piece.duration;
+      came += piece.duration;
+      // It can turn out longer than thought.
+      const rest = Math.max(whole - came, whole / 10);
+      if (speaking || (ahead + held > HEAD_START && (ahead + held + rest) * pace > rest * CARE)) start();
+      news(from);
     }
+    if (kept.length) start();
+    news(from);
   }
 
   function hush() {

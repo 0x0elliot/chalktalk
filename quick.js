@@ -103,20 +103,41 @@
   // The last few things said, and when. The microphone may hear them too.
   const said = [];
 
-  async function speak(text) {
+  // On a busy computer the sound can take a while. A line that hasn't begun when something newer comes is left out.
+  function skip() {
+    const line = said[said.length - 1];
+    if (line && line.from === Infinity && line.to === Infinity) window.Chalktalk.hush();
+  }
+
+  // comes: called with every bit of sound that comes.
+  async function speak(text, comes = () => {}) {
     const mine = turn;
     await engine.catch(() => {});
     // On a call the others would hear it, and an app that types what they say would type it.
     if (!text || mine !== turn || window.__chalktalkHands?.taken()) return;
+    skip();
     const line = { text, from: Infinity, to: Infinity };
     said.push(line);
     said.splice(0, said.length - 3);
-    await window.Chalktalk.say(`${BASE}/say?${K}`, text, (wait) => (line.from = performance.now() + wait));
+    await window.Chalktalk.say(`${BASE}/say?${K}`, text, (from) => {
+      line.from = from;
+      comes();
+    });
     line.to = performance.now();
   }
 
-  // A page isn't always allowed to play sound, so the words get a time of their own too.
-  const aloud = (text) => Promise.race([speak(text), sleep(4000 + text.length * 110)]);
+  // Sometimes no sound comes, and a page isn't always allowed to play it. So the words get a time of their own too, from
+  // the last bit that came.
+  const aloud = (text) =>
+    new Promise((done) => {
+      let timer;
+      const wait = () => {
+        clearTimeout(timer);
+        timer = setTimeout(done, 4000 + text.length * 110);
+      };
+      wait();
+      speak(text, wait).then(done);
+    });
 
   // A hand-drawn ring: around the words when that's what the point is on, around the point when not.
   function ring(at) {
@@ -434,6 +455,7 @@
           });
           if (!going()) return;
           if (hands) hands.ask(null);
+          skip();
           left = null;
           if (!yes) return close();
           if (yes !== true) {
