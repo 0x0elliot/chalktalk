@@ -98,7 +98,7 @@ export type Session = {
 
 // A short answer from the session: said out loud, with a ring on the thing it's about when there is one. An offer is the
 // question it ends with, when they can say yes to that.
-type Answer = { say: string; offer?: string; rect?: { x: number; y: number; w: number; h: number }; selector?: string; text?: string };
+export type Answer = { say: string; offer?: string; rect?: { x: number; y: number; w: number; h: number }; selector?: string; text?: string };
 
 const bundles = new Map<string, Promise<string | null>>();
 function bundle(entry: string): Promise<string | null> {
@@ -272,7 +272,8 @@ async function serve(): Promise<void> {
       unaddressed.push(line);
       return null;
     }
-    if (target.waiter) {
+    if (target === own) coder.add(line);
+    else if (target.waiter) {
       const hand = target.waiter;
       target.waiter = null;
       Object.assign(target, { thinkingSince: Date.now(), doing: "reading your note", reply: "" });
@@ -308,7 +309,7 @@ async function serve(): Promise<void> {
       lastAgent = agent;
     }
     const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {};
-    if (pathname === "/internal/may") return json(coder.may(body as Parameters<Coder["may"]>[0]));
+    if (pathname === "/internal/may") return json(await coder.may(body as Parameters<Coder["may"]>[0]));
     if (pathname === "/internal/next") {
       s.lastSeen = Date.now();
       const line = s.queue.shift() ?? (live().length <= 1 ? unaddressed.shift() : undefined);
@@ -454,7 +455,11 @@ async function serve(): Promise<void> {
           return json({ ...report(asked, tab, desktop), quick: desktop && quick.on }, 200, headers);
         }
         if (req.method === "POST" && pathname === "/stop" && desktop) {
-          coder.stop();
+          return json({ stopped: coder.stop() }, 200, headers);
+        }
+        // They said no to a question of our own Claude Code.
+        if (req.method === "POST" && pathname === "/no" && desktop) {
+          coder.refused(await req.text());
           return json({ ok: true }, 200, headers);
         }
         if (req.method === "POST" && pathname === "/say") return new Response(voice.say(await req.text()), { headers });
@@ -538,7 +543,7 @@ async function serve(): Promise<void> {
           if (s.answer) {
             const { answer } = s;
             s.answer = null;
-            if (s === own) coder.next();
+            if (s === own) coder.seen(answer);
             return json({ answer, session: s.name }, 200, headers);
           }
           s.lessonSent = true;

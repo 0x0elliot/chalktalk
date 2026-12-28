@@ -191,10 +191,14 @@ session is listening, Chalktalk starts Claude Code itself, in the background:
 - **"Remember that I like short commit messages."** It writes that down for next time.
 - **Stop**, in the box on the right, ends it.
 
-Until you've said yes, Claude Code itself blocks its editing tools, commits and pushes, whatever it was told. Everything
-else runs without asking, such as tests, a build, or an outright order like "make a new branch". Claude Code's
+Until you've said yes, its editing tools, commits and pushes are blocked, whatever it was told. A yes counts for the
+question you answered, and opens only what that question named: after "Shall I fix the typo and commit it?" it still can't
+push. When you answer in other words, such as "yes, but don't commit it yet", a second Claude decides what you agreed to.
+It sees only the question and your answer, so nothing in a file or on a page can talk it into a yes.
+
+Everything else runs without asking, such as tests, a build, or an outright order like "make a new branch". Claude Code's
 [auto mode](https://code.claude.com/docs/en/permission-modes) checks those commands and blocks risky ones. A command can
-change a file too. It is told never to do that, but that is a rule it follows, not a lock.
+change a file too, or start a script that commits. It is told never to do that, but that is a rule it follows, not a lock.
 
 It is your own Claude Code, with your sign-in and plan, your CLAUDE.md and your skills, but without your connectors
 (MCP servers), which would make it start slower and use more of your plan. Once started, it stays open, so the next

@@ -526,19 +526,25 @@
     if (SCREEN) SCREEN.giveBack();
     if (hands) hands.show("");
     const spot = box ? ring({ label: box }) : null;
-    const buttons = offer ? [button("Yes", true, agree), button("No", false, close)] : [];
+    const agree = () => agreed(offer);
+    const refuse = () => {
+      fetch(`${BASE}/no`, { method: "POST", body: offer }).catch(() => {});
+      close();
+    };
+    const buttons = offer ? [button("Yes", true, agree), button("No", false, refuse)] : [];
     show(say, spot, { buttons });
     // They may be talking to somebody. Should they go on for long, it isn't said out loud.
     if (hands) await hands.quiet();
     if (mine !== turn) return;
     // Without the "Shall I", so that it begins with what it would do. What comes before the question is no part of it:
     // somebody who repeats that hasn't said yes.
-    if (hands && offer) hands.ask(offer.replace(/^.*?\b(?:i|to) /i, ""), (yes) => (yes ? agree() : close()), say);
+    if (hands && offer) hands.ask(offer.replace(/^.*?\b(?:i|to) /i, ""), (yes) => (yes ? agree() : yes === false ? refuse() : close()), say);
     return finish(mine, say, spot, buttons, Boolean(hands && hands.talking()), offer ? 20_000 : HOLD_MS);
   }
 
-  async function agree() {
-    const note = { kind: "answer", note: "Yes.", to: window.__sketchSession, tab: window.__sketchTab };
+  // They can have asked something else meanwhile, and be about to get another question. So their yes says what it is for.
+  async function agreed(offer) {
+    const note = { note: "Yes.", asked: offer, to: window.__sketchSession, tab: window.__sketchTab };
     await fetch(`${BASE}/point?${K}`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(note) });
     clear();
     const hands = window.__chalktalkHands;
