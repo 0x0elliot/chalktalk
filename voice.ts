@@ -142,7 +142,8 @@ if (import.meta.main) {
   process.on("disconnect", () => process.exit());
   const { device } = await loading;
   if (!process.send) {
-    console.log(`The voice works. It runs on the ${device === "webgpu" ? "graphics chip" : "processor"}.`);
+    // Not to the normal output: during an update the helper from before starts this file, and plays what comes out there.
+    console.error(`The voice works. It runs on the ${device === "webgpu" ? "graphics chip" : "processor"}.`);
     process.exit();
   }
 }
