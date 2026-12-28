@@ -535,6 +535,8 @@
       .catch(() => (SAID ? window.__chalktalkHands?.show("Chalktalk is off, so nobody got that.") : over(`Chalktalk is off. Your note is on your clipboard: paste it into ${who()}.`)));
   }
 
+  // Tells whoever heard the question that something came of it.
+  let heeded = null;
   function ask(grown = false) {
     if (!SCREEN) return hand();
     // Sent before the helper has said who is there, a quick question must wait, not go to the session.
@@ -545,6 +547,7 @@
         circled: state.bbox,
         grown,
         agent: who,
+        settle: () => heeded && heeded(),
         handOver: hand,
       });
     });
@@ -553,8 +556,9 @@
   // Hands-free, what they say goes with what they circled. It comes again when their sentence has grown. Answers
   // whether it was taken: not while they still draw, and not when they are typing.
   let hear = null;
-  function say(words) {
+  function say(words, settled) {
     if (state.status === "drawing" && state.strokes.length && !points) finish();
+    heeded = settled;
     return Boolean(hear) && hear(words);
   }
 

@@ -113,8 +113,9 @@
   async function speak(text, comes = () => {}) {
     const mine = turn;
     await engine.catch(() => {});
-    // On a call the others would hear it, and an app that types what they say would type it.
-    if (!text || mine !== turn || window.__chalktalkHands?.taken()) return;
+    // On a call the others would hear it, and an app that types what they say would type it. Nor does it talk over somebody.
+    const hands = window.__chalktalkHands;
+    if (!text || mine !== turn || hands?.taken() || hands?.talking()) return;
     skip();
     const line = { text, from: Infinity, to: Infinity };
     said.push(line);
@@ -275,7 +276,8 @@
   // q: { ask, circled, agent() -> what the other half goes by, handOver(what was already said and done) }
   // Hands-free also { spoken: no box was open, overheard: it may not be for us, so nothing shows until that's clear,
   // before: what was heard just before, grown: it's the last question again, now that their sentence is longer,
-  // first: how many seconds ago hands-free went on, if nothing was for us yet }
+  // first: how many seconds ago hands-free went on, if nothing was for us yet, settle(): something came of it, so it must
+  // not be asked for once more }
   async function answer(q) {
     const hands = window.__chalktalkHands;
     if (q.overheard) turn++;
@@ -284,9 +286,13 @@
     const going = () => mine === turn;
     const told = [];
     const doing = (work = { told, judging: Boolean(q.overheard) });
+    const handOver = () => {
+      q.settle?.();
+      q.handOver(told);
+    };
     const over = () => {
       clear();
-      q.handOver(told);
+      handOver();
     };
     const ask = () => [button(`Ask ${q.agent()}`, false, over)];
     const more = () => [button(`More from ${q.agent()}`, false, over)];
@@ -309,6 +315,8 @@
     let listened = false;
     let ignored = false;
     let left = null;
+    // The final press it asked about, when they said something else than yes or no.
+    let asked = null;
     // The model judges a picture from a second ago. If the screen has moved on since, it looks again: once
     // a step before it clicks somewhere, once after they say yes, and once before it says it's done.
     const looked = new Set();
@@ -332,12 +340,15 @@
         const still = acted && !seen.changed;
         // A small switch is easily missed by a hair.
         const nothing = ` Nothing you can see changed.${last.at ? " If that was a little beside it, the same move again, in its middle." : ""}`;
-        const move = await think(
+        let move = await think(
           did
             ? { image: seen.image, did: still ? did + nothing : did, heard: hands ? hands.words() : "" }
             : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown, first: q.first, called: q.spoken && !q.overheard },
         );
         if (!going()) return;
+        // When that was for somebody else, or it only asks once more in its own words, the question is still the same.
+        if (asked && (move.move === "ignore" || (move.move === "say" && /\?\s*$/.test(move.say)))) move = { ...asked, say: move.say || asked.say };
+        asked = null;
         if (hands) {
           // Nothing is done while they talk. What they say can change it all, so the model looks again, but only once
           // before each step, or a room full of voices would keep it from ever getting there.
@@ -370,12 +381,12 @@
         if (move.move === "pass") {
           const say = "Let me look into it.";
           if (q.spoken) {
-            q.handOver(told);
+            handOver();
             return finish(mine, say, null, [], false, BRIEF_MS);
           }
           clear();
           speak(say);
-          return q.handOver(told);
+          return handOver();
         }
         if (move.move === "wait") {
           await sleep(500);
@@ -410,18 +421,19 @@
           told.push(`Pointed at "${name}" and said: ${say}`);
           if (move.move === "show") return finish(mine, say, spot, more());
           if (q.spoken) {
-            q.handOver(told);
+            handOver();
             return finish(mine, say, spot);
           }
           show(say, spot, { busy: true });
           speak(say);
           work = null;
-          return q.handOver(told);
+          return handOver();
         }
 
         if (move.move === "app" && onlyOpens(q.ask, name)) {
           const opened = await SCREEN.act({ open: move.path });
           if (!going()) return;
+          q.settle?.();
           if (!opened) return finish(mine, `${name} didn't open.`, null);
           // The app is what they want to look at now.
           work = null;
@@ -459,8 +471,9 @@
           left = null;
           if (!yes) return close();
           if (yes !== true) {
-            // Out loud they can also say something else.
-            [did, acted] = [`That move wasn't made. You asked: ${question} They didn't say yes or no.`, false];
+            // Out loud they can also say something else. Until it has thought about that, there is nothing to press.
+            show(question, spot, { busy: true });
+            [did, acted, asked] = [`That move wasn't made. You asked: ${question} They didn't say yes or no.`, false, move];
             continue;
           }
           await SCREEN.giveBack();
@@ -499,6 +512,7 @@
         if (point.x != null) left = point;
         looked.clear();
         told.push(step[1]);
+        q.settle?.();
       }
     } catch (e) {
       if (!going()) return;
