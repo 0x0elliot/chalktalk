@@ -446,11 +446,11 @@
       for (const start = performance.now(); talking && performance.now() - start < 5000; ) await sleep(40);
       return between.length > 0;
     },
-    // Lets them answer a question out loud. After half a minute, a "yes" would be for somebody else. choose gets true, false,
-    // "other" for anything else they said, or null when they said nothing.
-    ask(question, choose, offer = "") {
+    // Lets them answer a question out loud. Half a minute after it first came up, a "yes" would be for somebody else. choose
+    // gets true, false, "other" for anything else they said, or null when they said nothing.
+    ask(question, choose, offer = "", since = performance.now()) {
       const mine = (asked = question && { question, choose, offer });
-      if (mine) setTimeout(() => mine === asked && choose(null), 30_000);
+      if (mine) setTimeout(() => mine === asked && choose(null), since + 30_000 - performance.now());
     },
     // It wasn't for us. In their first minute, they may still be finding out how this works. Later it would only be in
     // the way of whoever they talk to.

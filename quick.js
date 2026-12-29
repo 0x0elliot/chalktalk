@@ -317,6 +317,8 @@
     let left = null;
     // The final press it asked about, when they said something else than yes or no.
     let asked = null;
+    // The question that is up: for which press, in which words, and since when.
+    let open = { what: "", question: "", since: 0 };
     // The model judges a picture from a second ago. If the screen has moved on since, it looks again: once
     // a step before it clicks somewhere, once after they say yes, and once before it says it's done.
     const looked = new Set();
@@ -346,6 +348,8 @@
             : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown, first: q.first, called: q.spoken && !q.overheard },
         );
         if (!going()) return;
+        // They asked it something back, such as "What?"
+        const back = asked && move.move !== "ignore";
         // When that was for somebody else, or it only asks once more in its own words, the question is still the same.
         if (asked && (move.move === "ignore" || (move.move === "say" && /\?\s*$/.test(move.say)))) move = { ...asked, say: move.say || asked.say };
         asked = null;
@@ -459,11 +463,14 @@
         const sends = MESSAGE.test(field) && (pressing || (move.move === "key" && move.key === "Enter"));
         const lasting = pressing && really.some((words) => LASTING.test(words));
         if ((move.confirm || lasting || sends) && !SAVING.test(name)) {
-          const question = move.say.includes("?") ? move.say : `${move.say} ${name ? `Press "${name}"?` : sends ? "Send it?" : "Go ahead?"}`.trim();
-          speak(question);
+          const words = move.say.includes("?") ? move.say : `${move.say} ${name ? `Press "${name}"?` : sends ? "Send it?" : "Go ahead?"}`.trim();
+          if (back || what !== open.what) open = { what, question: words, since: performance.now() };
+          // When somebody else talks meanwhile, it only stays up. To say it again after their every sentence would interrupt them.
+          const { question, since } = open;
+          if (!said.some((line) => line.text === question && line.from > since && line.from < Infinity)) speak(question);
           const yes = await new Promise((choose) => {
             show(question, spot, { buttons: [button("Do it", true, () => choose(true)), button("I'll do it", false, () => choose(false))] });
-            if (hands) hands.ask(question, choose);
+            if (hands) hands.ask(question, choose, "", since);
           });
           if (!going()) return;
           if (hands) hands.ask(null);
@@ -476,11 +483,13 @@
             [did, acted, asked] = [`That move wasn't made. You asked: ${question} They didn't say yes or no.`, false, move];
             continue;
           }
+          open.what = "";
           await SCREEN.giveBack();
           if (at && (await moved("yes", at, "They said yes, but the screen changed before it was done."))) continue;
           field = "";
           show(`${name || "On it"}…`, spot, { busy: true });
         } else {
+          open.what = "";
           show(first && move.say ? move.say : typing ? `Typing in "${name}"` : move.move === "app" ? `Opening ${name}` : move.move === "scroll" ? `Scrolling ${move.up ? "up" : "down"}` : name || `Pressing ${move.key}`, spot, { busy: true });
           if (first) speak(move.say);
         }
