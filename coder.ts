@@ -107,12 +107,12 @@ const MORE = /\b(?:commit|push|pull request|PR\b|GitHub|merg|releas|issue|commen
 const WORDS = /"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\b((?:[ef]?grep|rg|echo|printf)\s(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*'|\\.|[^\\"'`(;&|#\n])*)/gs;
 const EDITS = ["Edit", "Write", "NotebookEdit"];
 const NOT_YET = `They haven't said yes to that. Don't look for another way. Finish with what you found, and one question that starts with "Shall I" and names all you'd do.`;
-// Their own rules can want to be asked about a command, or auto mode has stopped it and leaves it to us. We can't tell which,
+// Their own rules can want to be asked about something, or auto mode has stopped it and leaves it to us. We can't tell which,
 // so a yes of theirs doesn't count here. Told only that there was none yet, Claude Code would ask them for it again and again.
-const STOPPED = `Claude Code's settings on this computer don't let you run this, and a yes from them doesn't change that. Don't look for another way, and don't ask them for it. Do without it, and say in a few words what you couldn't do.`;
+const STOPPED = `Claude Code's settings on this computer don't let you do this, and a yes from them doesn't change that. Don't look for another way, and don't ask them for it. Do without it, and say in a few words what you couldn't do.`;
 
 type Claude = Bun.Subprocess<"pipe", "pipe", "pipe">;
-type Call = { hook_event_name: string; tool_name: string; tool_input: { file_path?: string; command?: string } };
+type Call = { hook_event_name: string; permission_mode?: string; tool_name: string; tool_input: { file_path?: string; command?: string } };
 // What they said, and what they had on their screen by then: the picture, and a question of ours. When its turn comes, both
 // can be others. yes: it's a plain yes to that question.
 type Said = { ask: string; asked: string; yes: boolean };
@@ -202,8 +202,9 @@ export class Coder {
     await this.stopping;
     await mkdir(LESSONS, { recursive: true });
     const hook = { type: "http", url: "http://127.0.0.1:47321/internal/may", headers: { "x-sketch-token": "$CHALKTALK_TOKEN" }, allowedEnvVars: ["CHALKTALK_TOKEN"], onFailure: "block" };
-    // Every command comes to us before it runs, because a rule such as "Bash(git push *)" doesn't know "git -C shop push".
-    const settings = { permissions: { ask: EDITS, allow: [`Bash(bun ${HERE}/listen.ts *)`] }, hooks: { PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [hook] }], PermissionRequest: [{ hooks: [hook] }] } };
+    // Every command comes to us before it runs, because a rule such as "Bash(git push *)" doesn't know "git -C shop push". So
+    // does every change to a file.
+    const settings = { permissions: { allow: [`Bash(bun ${HERE}/listen.ts *)`] }, hooks: { PreToolUse: [{ matcher: `Bash|PowerShell|${EDITS.join("|")}`, hooks: [hook] }], PermissionRequest: [{ hooks: [hook] }] } };
     this.proc = Bun.spawn(
       [this.command!, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--strict-mcp-config",
         "--name", "Navi", "--settings", JSON.stringify(settings), "--append-system-prompt", PROMPT, ...(this.id ? ["--resume", this.id] : []), "--add-dir", HERE, ...this.places],
@@ -250,20 +251,22 @@ export class Coder {
     this.next();
   }
 
-  // Claude Code asks this before every command, and before it changes a file.
-  async may({ hook_event_name: hookEventName, tool_name: tool, tool_input: { file_path: file = "", command = "" } }: Call) {
-    if (hookEventName === "PreToolUse") {
-      const bare = command.replace(/\\\r?\n/g, " ").replace(WORDS, (all, words) => (words ? "" : all));
-      const locks = LOCKS.filter(([, locked]) => locked.test(bare)).map(([lock]) => lock);
-      const open = locks.length ? await this.agreed() : [];
-      // The rest of a command is for Claude Code's auto mode to judge.
-      if (locks.every((lock) => open.includes(lock))) return {};
-      return { hookSpecificOutput: { hookEventName, permissionDecision: "deny", permissionDecisionReason: NOT_YET } };
+  // Claude Code asks this before every command and every change to a file. After a yes we have no opinion, because the rest is
+  // for its auto mode to judge: whether a command is risky, or a file one that nobody should touch.
+  async may({ hook_event_name: hookEventName, permission_mode: mode, tool_name: tool, tool_input: { file_path: file = "", command = "" } }: Call) {
+    const edit = EDITS.includes(tool);
+    const own = edit && this.own.some((folder) => resolve(file).startsWith(resolve(folder) + sep));
+    // Now it would have to ask them. Without auto mode it does that for every file.
+    if (hookEventName === "PermissionRequest") {
+      const fine = own || (edit && mode !== "auto" && (await this.agreed()).length > 0);
+      return { hookSpecificOutput: { hookEventName, decision: fine ? { behavior: "allow" } : { behavior: "deny", message: STOPPED } } };
     }
-    if (!EDITS.includes(tool)) return { hookSpecificOutput: { hookEventName, decision: { behavior: "deny", message: STOPPED } } };
-    const own = this.own.some((folder) => resolve(file).startsWith(resolve(folder) + sep));
-    const fine = own || (await this.agreed()).length > 0;
-    return { hookSpecificOutput: { hookEventName, decision: fine ? { behavior: "allow" } : { behavior: "deny", message: NOT_YET } } };
+    if (own) return { hookSpecificOutput: { hookEventName, permissionDecision: "allow" } };
+    const bare = command.replace(/\\\r?\n/g, " ").replace(WORDS, (all, words) => (words ? "" : all));
+    const locks = edit ? ["YES"] : LOCKS.filter(([, locked]) => locked.test(bare)).map(([lock]) => lock);
+    const open = locks.length ? await this.agreed() : [];
+    if (locks.every((lock) => open.includes(lock))) return {};
+    return { hookSpecificOutput: { hookEventName, permissionDecision: "deny", permissionDecisionReason: NOT_YET } };
   }
 
   // What they agreed to: nothing, or YES and what of LOCKS was part of it.
