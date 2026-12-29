@@ -112,8 +112,11 @@ const NOT_YET = `They haven't said yes to that. Don't look for another way. Fini
 // so a yes of theirs doesn't count here. Told only that there was none yet, Claude Code would ask them for it again and again.
 const STOPPED = `Claude Code's settings on this computer don't let you do this, and a yes from them doesn't change that. Don't look for another way, and don't ask them for it. Do without it, and say in a few words what you couldn't do.`;
 
+// All of the above hangs on Claude Code asking us, and somebody's company can have turned that off.
+const UNLOCKED = "On this computer, Claude Code isn't allowed to ask me before it changes something. So I leave that to you: ask it in a session of your own.";
+
 type Claude = Bun.Subprocess<"pipe", "pipe", "pipe">;
-type Call = { hook_event_name: string; permission_mode?: string; tool_name: string; tool_input: { file_path?: string; command?: string } };
+type Call = { hook_event_name: string; permission_mode?: string; tool_name?: string; tool_input?: { file_path?: string; command?: string } };
 // What they said, and what they had on their screen by then: the picture, and a question of ours. When its turn comes, both
 // can be others. since: what was said after that question. yes: nothing was, and this is a plain yes to it.
 type Said = { ask: string; asked: string; since: string[]; yes: boolean };
@@ -138,6 +141,8 @@ export class Coder {
   // in between, or have told us in other words that they don't want it.
   private open = { question: "", since: [] as string[] };
   private clearing = false;
+  // Whether this Claude Code asks us. It does so for the first time before it starts to think.
+  private asks = false;
 
   // me: how the rest of the helper sees it, which is as one more session that listens.
   // picture: the screen, as the quick half last saw it. heard: tells the quick half what came of a request.
@@ -209,8 +214,9 @@ export class Coder {
     await mkdir(LESSONS, { recursive: true });
     const hook = { type: "http", url: "http://127.0.0.1:47321/internal/may", headers: { "x-sketch-token": "$CHALKTALK_TOKEN" }, allowedEnvVars: ["CHALKTALK_TOKEN"], onFailure: "block" };
     // Every command comes to us before it runs, because a rule such as "Bash(git push *)" doesn't know "git -C shop push". So
-    // does every change to a file.
-    const settings = { permissions: { allow: [`Bash(bun ${HERE}/listen.ts *)`] }, hooks: { PreToolUse: [{ matcher: `Bash|PowerShell|${EDITS.join("|")}`, hooks: [hook] }], PermissionRequest: [{ hooks: [hook] }] } };
+    // does every change to a file. That must work for people who have turned their own hooks off, too.
+    const settings = { permissions: { allow: [`Bash(bun ${HERE}/listen.ts *)`] }, disableAllHooks: false, hooks: { UserPromptSubmit: [{ hooks: [hook] }], PreToolUse: [{ matcher: `Bash|PowerShell|${EDITS.join("|")}`, hooks: [hook] }], PermissionRequest: [{ hooks: [hook] }] } };
+    this.asks = false;
     this.proc = Bun.spawn(
       [this.command!, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--strict-mcp-config",
         "--name", "Navi", "--settings", JSON.stringify(settings), "--append-system-prompt", PROMPT, ...(this.id ? ["--resume", this.id] : []), "--add-dir", HERE, ...this.places],
@@ -233,6 +239,7 @@ export class Coder {
     if (event.session_id) this.id = event.session_id;
     if (event.memory_paths?.auto) this.own[1] = event.memory_paths.auto;
     if (event.type === "conversation_reset") this.clearing = true;
+    if (!this.asks && (event.type === "assistant" || (event.type === "result" && !event.is_error))) return void this.stop(UNLOCKED);
     // What one of its own helpers does is not worth telling.
     if (event.type === "assistant" && !event.parent_tool_use_id) {
       // It can go on by itself, when something it had left running is done.
@@ -259,7 +266,9 @@ export class Coder {
 
   // Claude Code asks this before every command and every change to a file. After a yes we have no opinion, because the rest is
   // for its auto mode to judge: whether a command is risky, or a file one that nobody should touch.
-  async may({ hook_event_name: hookEventName, permission_mode: mode, tool_name: tool, tool_input: { file_path: file = "", command = "" } }: Call) {
+  async may({ hook_event_name: hookEventName, permission_mode: mode, tool_name: tool = "", tool_input: { file_path: file = "", command = "" } = {} }: Call) {
+    this.asks = true;
+    if (hookEventName === "UserPromptSubmit") return {};
     const edit = EDITS.includes(tool);
     const own = edit && this.own.some((folder) => resolve(file).startsWith(resolve(folder) + sep));
     // Now it would have to ask them. Without auto mode it does that for every file.
@@ -301,15 +310,16 @@ export class Coder {
     return yes ? ["YES"] : [];
   }
 
-  // They don't want it any more. Claude Code closes on this, and the next request takes the conversation up again.
-  stop(): boolean {
+  // They don't want it any more, or it can't go on. Claude Code closes on this, and the next request takes the conversation
+  // up again.
+  stop(say = ""): boolean {
     this.notes.length = 0;
     if (!this.working) return false;
     const { proc } = this;
     [this.proc, this.clearing] = [null, false];
     this.stopping = proc?.exited;
     proc?.kill("SIGINT");
-    this.done("");
+    this.done(say);
     return true;
   }
 
