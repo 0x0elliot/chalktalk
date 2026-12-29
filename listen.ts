@@ -561,7 +561,7 @@ async function serve(): Promise<void> {
           let line: string;
           let to: string | null = null;
           try {
-            const note = JSON.parse(raw) as { kind?: string; note?: string; verified?: boolean; to?: string; origin?: string; newSite?: boolean };
+            const note = JSON.parse(raw) as { kind?: string; note?: string; verified?: boolean; to?: string; origin?: string; newSite?: boolean; asked?: string };
             to = note.to ?? null;
             const from = req.headers.get("origin") || "unknown";
             note.origin = from;
@@ -575,6 +575,8 @@ async function serve(): Promise<void> {
             const { url: page, tab: fromTab } = note as { url?: string; tab?: string };
             if (target && fromTab) target.lastTab = String(fromTab).slice(0, 40);
             if (target) target.noteAt = Date.now();
+            // Only our own Claude Code asks for a yes this way.
+            if (target !== own) delete note.asked;
             if (target) target.lastOrigin = from;
             if (target && page) {
               try {

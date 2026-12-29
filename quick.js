@@ -240,14 +240,19 @@
 
   // The last thing said stays up while it's spoken and a little after, or for as long as the pointer
   // is on it. The hotkey asks again meanwhile.
-  let held = HOLD_MS;
+  let leaves = 0;
   async function finish(mine, text, spot, buttons = [], silent = false, hold = HOLD_MS) {
     work = null;
-    held = hold;
+    leaves = performance.now() + text.length * 45 + hold;
     show(text, spot, { buttons });
     if (SCREEN) SCREEN.rest(true);
     await Promise.all([silent || aloud(text), sleep(text.length * 45)]);
-    await sleep(hold);
+    if (mine === turn) leaves = performance.now() + hold;
+    return fade(mine);
+  }
+
+  async function fade(mine) {
+    await sleep(leaves - performance.now());
     while (mine === turn && (SCREEN ? SCREEN.over(bubble) : bubble.matches(":hover"))) await sleep(300);
     if (mine !== turn) return;
     bubble.style.opacity = "0";
@@ -264,12 +269,12 @@
     return move;
   }
 
-  // It wasn't for us, so nothing changes. If an answer from before is still up, it gets its time again.
+  // It wasn't for us, so nothing changes. If an answer from before is still up, it stays for the time it has left.
   async function leave(mine) {
     work = null;
     window.__chalktalkHands?.left();
     if (window.__chalktalkWaiting) return;
-    if (root.isConnected) await sleep(held);
+    if (root.isConnected) return fade(mine);
     if (mine === turn) close();
   }
 
@@ -348,10 +353,10 @@
             : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown, first: q.first, called: q.spoken && !q.overheard },
         );
         if (!going()) return;
-        // They asked it something back, such as "What?"
+        // They said something to it, such as "What?", and it asks again.
         const back = asked && move.move !== "ignore";
-        // When that was for somebody else, or it only asks once more in its own words, the question is still the same.
-        if (asked && (move.move === "ignore" || (move.move === "say" && /\?\s*$/.test(move.say)))) move = { ...asked, say: move.say || asked.say };
+        // That was for somebody else, so the question is still the same.
+        if (asked && move.move === "ignore") move = asked;
         asked = null;
         if (hands) {
           // Nothing is done while they talk. What they say can change it all, so the model looks again, but only once
@@ -549,28 +554,32 @@
     if (SCREEN) SCREEN.giveBack();
     if (hands) hands.show("");
     const spot = box ? ring({ label: box }) : null;
-    const agree = () => agreed(offer);
+    const agree = (words) => agreed(offer, words);
     const refuse = () => {
+      if (hands) hands.answered();
       fetch(`${BASE}/no`, { method: "POST", body: offer }).catch(() => {});
       close();
     };
     const buttons = offer ? [button("Yes", true, agree), button("No", false, refuse)] : [];
     show(say, spot, { buttons });
+    if (hands && say.includes("?")) hands.offered(offer ?? say);
     // They may be talking to somebody. Should they go on for long, it isn't said out loud.
     if (hands) await hands.quiet();
     if (mine !== turn) return;
     // Without the "Shall I", so that it begins with what it would do. What comes before the question is no part of it:
     // somebody who repeats that hasn't said yes.
-    if (hands && offer) hands.ask(offer.replace(/^.*?\b(?:i|to) /i, ""), (yes) => (yes ? agree() : yes === false ? refuse() : close()), say);
+    if (hands && offer) hands.ask(offer.replace(/^.*?\b(?:i|to) /i, ""), (yes, words) => (yes ? agree(words) : yes === false ? refuse() : close()), say);
     return finish(mine, say, spot, buttons, Boolean(hands && hands.talking()), offer ? 20_000 : HOLD_MS);
   }
 
-  // They can have asked something else meanwhile, and be about to get another question. So their yes says what it is for.
-  async function agreed(offer) {
-    const note = { note: "Yes.", asked: offer, to: window.__sketchSession, tab: window.__sketchTab };
+  // They can have asked something else meanwhile, and be about to get another question. So their yes says what it is for. And it
+  // goes on in their own words, because they may have agreed to only a part.
+  async function agreed(offer, words = "Yes.") {
+    const note = { note: words, asked: offer, to: window.__sketchSession, tab: window.__sketchTab };
     await fetch(`${BASE}/point?${K}`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(note) });
     clear();
     const hands = window.__chalktalkHands;
+    if (hands) hands.answered();
     (hands || window.__sketchPoint).follow();
     // Without hands-free, the box that shows how far it is stays up.
     return hands ? finish(turn, "On it.", null, [], false, BRIEF_MS) : speak("On it.");

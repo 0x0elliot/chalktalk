@@ -521,7 +521,7 @@
     fetch(`http://127.0.0.1:47321/point?${K}`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ summary, ...result(), strokes: undefined, already: told.length ? told : undefined, pageText, surface: SCREEN ? "screen" : "page", to: chosen || undefined, tab: window.__sketchTab }),
+      body: JSON.stringify({ summary, ...result(), asked: SAID?.asked, strokes: undefined, already: told.length ? told : undefined, pageText, surface: SCREEN ? "screen" : "page", to: chosen || undefined, tab: window.__sketchTab }),
     })
       .then((r) => r.json())
       .then((s) => {

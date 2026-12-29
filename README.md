@@ -192,11 +192,11 @@ session is listening, Chalktalk starts Claude Code itself, in the background:
 - **Stop**, in the box on the right, ends it.
 
 Until you've said yes, its editing tools, commits and pushes are blocked, whatever it was told. So are git commands that
-change your files or throw something away, such as `git stash` or `git reset`. A yes counts only for the question you
-answered. It opens all of this, but a commit or a push only if that question named it: after "Shall I fix the typo and
-commit it?" it still can't push. When you answer in other words, such as "yes, but don't commit it yet", or talk about
-something else first, a second Claude decides what you agreed to. It sees only what you two have said since the question,
-and no file or page.
+change your files or throw something away, such as `git stash`, `git pull` or `git revert`. A yes counts only for the
+question you answered. It opens all of this, but `git commit` and `git push` only if that question named it: after "Shall I
+fix the typo and commit it?" it still can't push. When you answer in other words, such as "yes, but don't commit it yet",
+agree to only a part, or talk about something else first, a second Claude decides what you agreed to. It sees only what
+you two have said since the question, and no file or page.
 
 Everything else runs without asking, such as tests, a build, or an outright order like "make a new branch". Claude Code's
 [auto mode](https://code.claude.com/docs/en/permission-modes) checks those commands and blocks risky ones. Two things are
@@ -223,10 +223,11 @@ up when there is something to read, and when you rest the pointer on it.
   opens by itself.
 - **"Actually, make it monthly."** You can talk while it works or speaks. It goes quiet, listens, and goes on
   from there.
-- **"Yes."** or **"No."** answers it when it asks before a final press, or before it changes your files. After half a
-  minute without an answer it drops the question. For your files you can still say "Navi, yes, do that" later. When
-  you've just been talking to somebody, it works out from the words who a "yes" was for. But it can't tell voices
-  apart, so a "yes" out of nowhere from somebody next to you counts too.
+- **"Yes."** or **"No."** answers it when it asks before a final press, or before it changes your files. After a yes it
+  waits until you've been quiet for a second, so you can go on: "Yes, but make it eleven." After half a minute without
+  an answer it drops the question. For your files you can still say "Navi, yes, do that" later. If you've just been
+  talking to somebody, it works out from the words who that yes was for. For a final press it doesn't: any "yes" counts
+  there, and it can't tell voices apart, so one from somebody next to you counts too.
 - **"Stop."** ends what it is doing. So does moving the mouse or typing. What it looks into in the background only
   stops when you say **"Navi, stop."**
 - **"Stop listening."** turns hands-free off, and so does ⌃⌥H.

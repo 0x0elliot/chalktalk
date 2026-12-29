@@ -28,6 +28,7 @@
     const end = CALL_AT_END.exec(words);
     return end && end[1];
   }
+  const NAMED = new RegExp(`\\b${NAME}\\b`, "i");
   const spelled = (words) => [CALL, CALL_AT_END].reduce((all, call) => all.replace(call, (part) => part.replace(new RegExp(`\\b(?:${NAVI})(?=[\\s,.?!]*$)`, "i"), "Navi")), words);
 
   // These have to be all they said, give or take a "please".
@@ -43,7 +44,7 @@
 
   // Out loud, a yes presses something final. So it has to be plain: "yes", or the question's own verb, and besides that
   // only words from the question and these. Answers true, false, null when they said something else, or undefined when they
-  // only read out what's there.
+  // only read out what's there. For an offer, true says that it's an answer to it. The slow half finds out what they agreed to.
   // "Telling Maya: I'm late. Press “Send”?" asks something only at its end. The rest is what it's about.
   const ASKING = /(?:^|(?<=[.!?:]["”]?\s+))(?:[^.!?:"“]|[.:](?=\S)|["“][^"”]*["”])*\?/g;
   const QUOTE = /["“]([^"”]+)["”]/g;
@@ -53,19 +54,27 @@
   // The Mac writes "2" and "1st".
   const NUMBERS = { 1: "one", 2: "two", 3: "three", "1st": "first", "2nd": "second", "3rd": "third" };
   const spoken = (text) => plain(text).split(" ").map((word) => NUMBERS[word] ?? word);
-  function decide(sentence, question) {
+  function decide(sentence, question, offer = false) {
     const words = sentence.replace(new RegExp(`(^|[\\s,]+)${NAME}\\b[\\s,.?!]*`, "gi"), " ").trim();
     const said = spoken(words);
+    const all = said.join(" ");
     const known = new Set([...SMALL, ...spoken(question)]);
     if (/\?\s*$/.test(words) || !said.every((word) => known.has(word))) return null;
     const asking = question.match(ASKING) ?? [];
     const button = /\b(?:press|click|choose)\s+["“]([^"”]+)/i.exec(question)?.[1] ?? "";
+    // What there is in it besides yes and no.
+    const more = said.filter((word) => !SMALL.includes(word));
     // That is no answer, even when it's "Okay, see you at five."
     const about = [question.replace(ASKING, " "), ...asking.flatMap((ask) => [...ask.matchAll(QUOTE)].map((quote) => quote[1]))].filter((text) => text !== button);
-    if (said.length > 1 && about.some((text) => ` ${spoken(text).join(" ")} `.includes(` ${said.join(" ")} `))) return undefined;
-    if (NO.test(said.join(" "))) return false;
-    const verbs = [...asking, button].map((ask) => spoken(ask.replace(QUOTE, " "))[0]);
-    return YES.test(said.join(" ")) || verbs.includes(said.find((word) => !SMALL.includes(word))) || null;
+    const reads = (text) => (more.length ? ` ${spoken(text).join(" ")} `.includes(` ${all} `) : text.split(/[.!?:]["”]?\s+/).some((part) => spoken(part).join(" ") === all));
+    if (said.length > 1 && about.some(reads)) return undefined;
+    // "Yes, don't push it."
+    if (NO.test(all)) return Boolean(offer && more.length && YES.test(said[0]));
+    const asks = [...asking, button].filter(Boolean).map((ask) => spoken(ask.replace(QUOTE, " ")));
+    // "Send it to Maya." is no yes to "Send it to Maya and Sam?"
+    const both = asks.flat();
+    if (!offer && more.length > 1 && both.includes("and") && !both.every((word) => SMALL.includes(word) || said.includes(word))) return null;
+    return YES.test(all) || asks.some(([verb]) => verb === more[0]) || null;
   }
 
   // Whether this is about something else than the other text. To say that one again, or a part of it, isn't.
@@ -97,8 +106,13 @@
   // What was said so far in the sentence that goes on, and what was heard before it that may not have been for us. skip: how
   // many of its first words belong to a request that something came of already. The rest is a sentence of its own.
   let saying = { sentence: 0, words: "", before: "", skip: 0 };
-  // A question that waits for their answer: { question, choose, offer: when it can also be answered later, all we said }
+  // A question that waits for their answer: { question, since, choose, offer: when it can also be answered later, all we
+  // said, answer: what they've said to it in this sentence }
   let asked = null;
+  // The last two questions of the slow half that were on the screen: { question, at: since when }. And the one they can have
+  // meant when they began to speak: with two of them, nobody has read the second one within a second.
+  const offers = [];
+  const meant = (began) => offers.findLast(({ at }, i) => at + (i && 1000) < began);
   // Said before the circle it's about was finished: { point, words, sentence }
   let held = null;
   // How far the slow half is with what we gave it.
@@ -243,19 +257,22 @@
   }
 
   // A sentence comes at its every pause, longer each time. This gives what's new in it. before: how many of its words had
-  // come already.
+  // come already. began: when they began to say the rest, or our name before it: "Navi. Yes, do that."
   const count = (words) => words.split(/\s+/).filter(Boolean).length;
-  let last = { sentence: 0, words: "", before: 0 };
+  let last = { sentence: 0, words: "", before: 0, called: 0, began: 0 };
   // When somebody started to talk, or went on after a pause: the last few times.
   const starts = [];
   function fresh({ sentence, words, from, to }) {
-    const [now, old] = [performance.now(), last];
+    const now = performance.now();
+    const old = last.sentence === sentence ? last : { words: "", called: 0 };
     const ended = now - to * 1000;
-    last = { sentence, words, before: old.sentence === sentence ? count(old.words) : 0 };
     // Our name can be spelled another way the second time.
-    const grew = old.sentence === sentence && old.words && `${plain(spelled(words))} `.startsWith(`${plain(spelled(old.words))} `);
-    if (!grew) return theirs(words, now - from * 1000, ended);
-    return theirs(words.split(/\s+/).slice(old.words.split(/\s+/).length).join(" "), starts.findLast((at) => at < ended) ?? ended, ended);
+    const grew = old.words && `${plain(spelled(words))} `.startsWith(`${plain(spelled(old.words))} `);
+    const more = grew ? words.split(/\s+/).slice(old.words.split(/\s+/).length).join(" ") : words;
+    const began = grew ? (starts.findLast((at) => at < ended) ?? ended) : now - from * 1000;
+    const name = called(more) == null ? old.called : began;
+    last = { sentence, words, before: count(old.words), called: name, began: name || began };
+    return theirs(more, began, ended);
   }
 
   // The Mac takes Chalktalk's own voice out of what the microphone hears. Should some of it come through, it must never
@@ -299,21 +316,26 @@
     if (JUST_NAME.test(plain(all))) return greet();
     const call = called(all);
     // What goes on in the background stops when they say our name with it. A "stop" can be for anybody.
-    if (stop && call != null) halt().catch(() => {});
+    if (stop && NAMED.test(all)) halt().catch(() => {});
     const point = window.__sketchPoint;
     if (point && point.active && point.open()) {
       held = { point, words: call || all, sentence };
       return circled();
     }
     if (asked) {
-      const { question, choose, offer } = asked;
-      const yes = stop ? false : decide(offer ? (call ?? saying.words) : words, question);
+      const { question, since, choose, offer } = asked;
+      asked.answer = offer ? (call ?? saying.words) : asked.sentence === sentence ? `${asked.answer} ${words}` : words;
+      asked.sentence = sentence;
+      // What they began to say before they knew the question is no answer to it.
+      const early = offer ? meant(last.began) !== offers.at(-1) : last.began < since;
+      const yes = stop ? false : early ? null : decide(asked.answer, question, Boolean(offer));
       if (yes === undefined) return;
       // They may be talking to somebody, who has just asked them something too. Quick mode finds out who a yes is for.
       if (yes !== null && !stop && offer && call == null && apart(saying.before, offer)) return begin(saying.words, sentence, { before: saying.before, whole: true });
+      if (yes) return sure(asked);
       // Anything but a yes or a no to an offer is a sentence like any other.
-      if (yes !== null || !offer) {
-        if (yes === null) between.push(words);
+      if (yes === false || !offer) {
+        if (yes === null) between.push(asked.answer);
         return choose(yes ?? "other");
       }
     }
@@ -330,6 +352,18 @@
     if (!work || (call && work.judging)) begin(call ? all : between.join(" "), sentence, { sure: performance.now() - calledAt < 15_000 });
     // It came last. If what they said before it wasn't for us, they may be about to say it.
     if (call === "") greet();
+  }
+
+  // They may go on: "Yes, but make it eleven." So a yes counts only when they have been quiet for a second, which is when a
+  // sentence is over. Until then, whatever comes next decides, because what is sent can't be taken back.
+  async function sure(question) {
+    const { answer } = question;
+    let since = performance.now() - 300;
+    do {
+      await sleep(50);
+      if (talking) since = performance.now();
+    } while (performance.now() < since + 1000);
+    if (question === asked && question.answer === answer) question.choose(true, answer);
   }
 
   async function halt() {
@@ -368,7 +402,7 @@
   async function begin(heard, sentence, { sure = false, before = lately(), grown = false, whole = false } = {}) {
     const words = called(heard) || heard;
     sure ||= words !== heard;
-    const mine = (request = { sentence, words, before, again: (longer) => begin(longer, sentence, { sure, before, grown: true, whole }) });
+    const mine = (request = { sentence, words, before, began: last.began, again: (longer) => begin(longer, sentence, { sure, before, grown: true, whole }) });
     // An offer stays up until it's clear that this is for us.
     if (asked && !asked.offer) asked = null;
     [begun, between, calledAt] = [null, [], -Infinity];
@@ -384,8 +418,8 @@
   }
 
   // The button for this stays under an answer while they talk to others, so it can't just take the last thing it heard.
-  function handOver({ words, before }, told) {
-    window.__chalktalkSaid = { note: before ? `${words} (Just before that: ${before})` : words, told };
+  function handOver({ words, before, began }, told) {
+    window.__chalktalkSaid = { note: before ? `${words} (Just before that: ${before})` : words, told, asked: offers.length ? (meant(began)?.question ?? "") : undefined };
     load("point.js");
   }
 
@@ -446,11 +480,21 @@
       for (const start = performance.now(); talking && performance.now() - start < 5000; ) await sleep(40);
       return between.length > 0;
     },
+    // The slow half has asked this, and they see it now.
+    offered(question) {
+      offers.push({ question, at: performance.now() });
+      offers.splice(0, offers.length - 2);
+    },
+    answered() {
+      offers.length = 0;
+    },
     // Lets them answer a question out loud. Half a minute after it first came up, a "yes" would be for somebody else. choose
-    // gets true, false, "other" for anything else they said, or null when they said nothing.
+    // gets true and their words, false, "other" for anything else they said, or null when they said nothing. The question
+    // leaves then also when hands-free is off by now. Otherwise nothing they say would get an answer once it's on again.
     ask(question, choose, offer = "", since = performance.now()) {
-      const mine = (asked = question && { question, choose, offer });
-      if (mine) setTimeout(() => mine === asked && choose(null), since + 30_000 - performance.now());
+      const mine = (asked = question && { question, since, choose, offer });
+      const late = () => (mine === asked || (!offer && window.__chalktalkHands !== hands)) && choose(null);
+      if (mine) setTimeout(late, since + 30_000 - performance.now());
     },
     // It wasn't for us. In their first minute, they may still be finding out how this works. Later it would only be in
     // the way of whoever they talk to.
