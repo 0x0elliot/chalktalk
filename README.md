@@ -191,11 +191,12 @@ session is listening, Chalktalk starts Claude Code itself, in the background:
 - **"Remember that I like short commit messages."** It writes that down for next time.
 - **Stop**, in the box on the right, ends it.
 
-Until you've said yes, its editing tools, commits and pushes are blocked, whatever it was told. A yes counts only for the
-question you answered. It opens the editing tools, and a commit or a push only if that question named it: after "Shall I
-fix the typo and commit it?" it still can't push. When you answer in other words, such as "yes, but don't commit it yet",
-a second Claude decides what you agreed to. It sees only the question and your answer, so nothing in a file or on a page
-can talk it into a yes.
+Until you've said yes, its editing tools, commits and pushes are blocked, whatever it was told. So are git commands that
+change your files or throw something away, such as `git stash` or `git reset`. A yes counts only for the question you
+answered. It opens all of this, but a commit or a push only if that question named it: after "Shall I fix the typo and
+commit it?" it still can't push. When you answer in other words, such as "yes, but don't commit it yet", or talk about
+something else first, a second Claude decides what you agreed to. It sees only what you two have said since the question,
+and no file or page.
 
 Everything else runs without asking, such as tests, a build, or an outright order like "make a new branch". Claude Code's
 [auto mode](https://code.claude.com/docs/en/permission-modes) checks those commands and blocks risky ones. Two things are

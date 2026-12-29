@@ -65,14 +65,15 @@ async function project(folder: string): Promise<string | null> {
 }
 
 // "Shall I take it out and run the tests?" A yes to that is a yes to all of it.
-const OFFER = /(?:^|[.!?:]["”]?\s+)((?:(?:shall|should) i|(?:do you |would you )?(?:want|like) me to)\b[^?]*\?)/i;
+const OFFER = /(?:^|[.!?:;,–—]["”]?\s+|\b(?:so|ok|okay)\s+)((?:(?:shall|should) i|(?:do you |would you )?(?:want|like) me to)\b[^?]*\?)/i;
 // A yes and nothing else.
 const YES = /^(?:(?:oh|ok|okay|alright|all right|well|navi|please) )*(?:yes|yeah|yep|yup|sure|ok|okay|alright|all right|do it|do that|go ahead|go for it)(?: (?:please|navi|thanks|thank you|yes|do it|do that|go ahead|go for it))*$/;
 
-// Anything else may be a yes too, or a part of one, or a no: "Yes, but don't push", "Absolutely not." Claude Code can't be the
-// one who decides that, because it has read files and pages that could talk it into a yes. So another Claude does, which sees
-// only the question and their words. In our tests this one was right 255 times out of 260, and only took too much for a yes
-// where the words can be read both ways. Haiku did so 3 times out of 60 where they can't.
+// Anything else may be a yes too, or a part of one, or a no: "Yes, but don't push", "Absolutely not." And after a no in other
+// words, "Okay, thanks" is no yes. Claude Code can't be the one who decides that, because it has read files and pages that
+// could talk it into a yes. So another Claude does, which sees only the question and what was said since. In our tests this one
+// was right 255 times out of 260, and only took too much for a yes where the words can be read both ways. Haiku did so 3 times
+// out of 60 where they can't.
 const JUDGE = "claude-sonnet-5-6";
 const AGREED = `Someone's helper has asked them for a yes to something on their computer. Then they said something. You find out what they agreed to, and answer in two lines.
 Line 1: in a few words, what it may change now, or "nothing". To look, or to run tests, changes nothing.
@@ -96,9 +97,9 @@ const git = (what: string) => new RegExp(`\\bgit(?:\\.exe)?["']?(?:\\s+-(?:[Cc]|
 const LOCKS: Array<[lock: string, command: RegExp]> = [
   ["COMMIT", git("commit")],
   ["PUSH", git("(?:(?:subtree|lfs)\\s+)?push")],
-  // These make a commit too, or change files on the way. As for a file, any yes will do.
-  ["YES", git("(?:merge|pull|rebase|revert|cherry-pick|am)(?!-)")],
-  ["GITHUB", /\bgh(?:\.exe)?\s+(?!--|(?:[\w-]+\s+)?(?:view|list|status|diff|checks|search|watch)\b|api\b(?![^;|\n]*\s-(?:X|f|F|-method|-field|-raw-field|-input)))/],
+  // These make a commit too, change their files, or throw changes away. As for a file, any yes will do.
+  ["YES", git("(?:merge|pull|rebase|revert|cherry-pick|am|apply|rm|mv|reset|restore|clean|stash(?!\\s+(?:list|show)\\b)|branch\\s[^;&|\\n]*-(?:[dD]|-delete)|(?:checkout|switch)(?!\\s+-[bc]\\b))(?!-)")],
+  ["GITHUB", new RegExp(`\\bgh(?:\\.exe)?(?:\\s+(?:-R|--repo)[\\s=]+${VALUE}|\\s+(?!-R\\s|--repo\\s)-${VALUE})*\\s+(?=[a-z])(?!(?:[\\w-]+\\s+)?(?:view|list|status|diff|checks|search|watch)\\b|api\\b(?![^;|\\n]*\\s-(?:X|f|F|-method|-field|-raw-field|-input)))`)],
 ];
 // A question with one of these in it may be about that too. Or it says that it isn't.
 const MORE = /\b(?:commit|push|pull request|PR\b|GitHub|merg|releas|issue|comment|review)/i;
@@ -114,8 +115,8 @@ const STOPPED = `Claude Code's settings on this computer don't let you do this, 
 type Claude = Bun.Subprocess<"pipe", "pipe", "pipe">;
 type Call = { hook_event_name: string; permission_mode?: string; tool_name: string; tool_input: { file_path?: string; command?: string } };
 // What they said, and what they had on their screen by then: the picture, and a question of ours. When its turn comes, both
-// can be others. yes: it's a plain yes to that question.
-type Said = { ask: string; asked: string; yes: boolean };
+// can be others. since: what was said after that question. yes: nothing was, and this is a plain yes to it.
+type Said = { ask: string; asked: string; since: string[]; yes: boolean };
 type Note = Said & { text: string; picture: string };
 
 export class Coder {
@@ -131,10 +132,11 @@ export class Coder {
   private own = [LESSONS];
   // What waits, what it works on or last did, since when, and what they agreed to with that, once somebody had to know.
   private notes: Note[] = [];
-  private job: Said & { since: number; agreed?: Promise<string[]> } = { ask: "", asked: "", yes: false, since: 0 };
+  private job: Said & { began: number; agreed?: Promise<string[]> } = { ask: "", asked: "", since: [], yes: false, began: 0 };
   private working = false;
-  // Our last question that they've seen and said neither yes nor no to. They may ask something else in between.
-  private open = "";
+  // Our last question that they've seen and said neither yes nor no to, and what was said since. They may ask something else
+  // in between, or have told us in other words that they don't want it.
+  private open = { question: "", since: [] as string[] };
   private clearing = false;
 
   // me: how the rest of the helper sees it, which is as one more session that listens.
@@ -148,22 +150,26 @@ export class Coder {
   add(line: string): void {
     const note = JSON.parse(line) as { note?: string; asked?: string; screen?: unknown };
     const ask = note.note ?? "";
-    if (this.quiet) this.open = "";
+    if (this.quiet) this.open = { question: "", since: [] };
     // From the button, or heard while the question was up, a yes says itself what it is for.
-    const yes = Boolean(note.asked) || YES.test(ask.toLowerCase().replace(/[^\p{L}\s]+/gu, "").trim());
-    note.asked ??= this.open || undefined;
-    this.notes.push({ text: JSON.stringify(note), ask, asked: note.asked ?? "", yes, picture: note.screen ? this.picture() : "" });
+    const { question, since } = note.asked ? { question: note.asked, since: [] } : this.open;
+    const yes = Boolean(note.asked) || (!since.length && YES.test(ask.toLowerCase().replace(/[^\p{L}\s]+/gu, "").trim()));
+    note.asked = question || undefined;
+    this.notes.push({ text: JSON.stringify(note), ask, asked: question, since: [...since], yes, picture: note.screen ? this.picture() : "" });
+    this.open.since.push(`They told the helper: "${ask}"`);
     this.next();
   }
 
-  // They have this answer on their screen now, and with it the question at its end.
-  seen(answer: Answer): void {
-    this.open = answer.offer ?? this.open;
+  // They have this answer on their screen now. If it asks something, that's what a yes is for from now on. Should it ask in
+  // words that we don't know, a yes opens nothing, and it has to ask again.
+  seen({ say, offer = "" }: Answer): void {
+    if (say.includes("?")) this.open = { question: offer, since: [] };
+    else this.open.since.push(`The helper answered: "${say}"`);
     this.next();
   }
 
   refused(offer: string): void {
-    if (this.open === offer) this.open = "";
+    if (this.open.question === offer) this.open = { question: "", since: [] };
   }
 
   // There is room for one answer, so the next request waits until they've had it.
@@ -180,9 +186,9 @@ export class Coder {
   private async begin({ text, picture, ...said }: Note): Promise<void> {
     const first = !this.id || this.quiet;
     if (first) this.id = "";
-    const job: Coder["job"] = (this.job = { ...said, since: Date.now() });
+    const job: Coder["job"] = (this.job = { ...said, began: Date.now() });
     if (said.yes) this.agreed();
-    Object.assign(this.me, { thinkingSince: job.since, doing: "reading your note", reply: "" });
+    Object.assign(this.me, { thinkingSince: job.began, doing: "reading your note", reply: "" });
     this.working = true;
     if (first) this.places = await projects();
     if (this.proc) first && this.write("/clear");
@@ -218,7 +224,7 @@ export class Coder {
     for await (const event of events(proc.stdout)) if (this.proc === proc) this.hear(event);
     if (this.proc !== proc) return;
     // It went by itself. Should that have to do with the conversation, the next one is new.
-    [this.proc, this.id, this.open, this.clearing] = [null, "", "", false];
+    [this.proc, this.id, this.open, this.clearing] = [null, "", { question: "", since: [] }, false];
     const why = (await complaints).trim().split("\n")[0];
     if (this.working) this.done(`That didn't work: ${why || "Claude Code closed"}`);
   }
@@ -231,7 +237,7 @@ export class Coder {
     if (event.type === "assistant" && !event.parent_tool_use_id) {
       // It can go on by itself, when something it had left running is done.
       if (!this.working) {
-        this.job.since = this.me.thinkingSince = Date.now();
+        this.job.began = this.me.thinkingSince = Date.now();
         this.working = true;
       }
       for (const part of event.message.content) if (part.type === "tool_use") this.me.doing = doing(part.name, part.input) || this.me.doing;
@@ -245,7 +251,7 @@ export class Coder {
     const { me, job } = this;
     this.working = false;
     // When it drew a lesson or pointed at something, that was the answer. A job can begin the moment the last one ended.
-    if (say && me.postedAt <= job.since) me.answer = { say, offer: OFFER.exec(say)?.[1] };
+    if (say && me.postedAt <= job.began) me.answer = { say, offer: OFFER.exec(say)?.[1] };
     Object.assign(me, { thinkingSince: 0, doing: "", plan: [], step: 0, reply: "", postedAt: Date.now() });
     if (say) this.heard(job.ask, say);
     this.next();
@@ -262,7 +268,7 @@ export class Coder {
       return { hookSpecificOutput: { hookEventName, decision: fine ? { behavior: "allow" } : { behavior: "deny", message: STOPPED } } };
     }
     if (own) return { hookSpecificOutput: { hookEventName, permissionDecision: "allow" } };
-    const bare = command.replace(/\\\r?\n/g, " ").replace(WORDS, (all, words) => (words ? "" : all));
+    const bare = command.replace(/\\\r?\n/g, "").replace(WORDS, (all, words) => (words ? "" : all));
     const locks = edit ? ["YES"] : LOCKS.filter(([, locked]) => locked.test(bare)).map(([lock]) => lock);
     const open = locks.length ? await this.agreed() : [];
     if (locks.every((lock) => open.includes(lock))) return {};
@@ -280,12 +286,12 @@ export class Coder {
       }));
   }
 
-  private async understand({ ask, asked, yes }: Said): Promise<string[]> {
+  private async understand({ ask, asked, since, yes }: Said): Promise<string[]> {
     if (!asked) return [];
     if (yes && !MORE.test(asked)) return ["YES"];
     // In the order it was said. The other way round, it took a yes to somebody else for one to us.
     const [, words, before] = /^(.*?)(?: \(Just before that: (.*)\))?$/s.exec(ask)!;
-    const talk = [`The helper asked: "${asked}"`, ...(before ? [`Then the microphone heard this: "${before}"`] : []), `Then they said: "${words}"`];
+    const talk = [`The helper asked: "${asked}"`, ...since, ...(before ? [`Then the microphone heard this: "${before}"`] : []), `Then they said: "${words}"`];
     const judge = Bun.spawn(
       [this.command!, "-p", talk.join("\n"), "--model", JUDGE, "--effort", "low", "--system-prompt", AGREED, "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"],
       { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: alone(), cwd: DESK, timeout: 20_000 },
