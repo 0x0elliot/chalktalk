@@ -55,7 +55,7 @@ Line 2 is plain spoken words, one sentence of about ten words. Use up to three s
 - On DONE, say how things are now: "Quiet hours is on."`;
 
 export type Move = {
-  move: "show" | "say" | "click" | "doubleclick" | "type" | "replace" | "key" | "app" | "scroll" | "wait" | "done" | "start" | "pass" | "ignore";
+  move: "show" | "say" | "click" | "doubleclick" | "type" | "replace" | "key" | "app" | "scroll" | "wait" | "done" | "start" | "pass" | "ignore" | "again";
   x?: number;
   y?: number;
   name?: string;
@@ -84,12 +84,13 @@ export type Look = {
   called?: boolean;
   // The same sentence again, now that it's longer.
   grown?: boolean;
-  // Hands-free: what the microphone heard since the last picture.
+  // Hands-free: what the microphone heard since the last picture. And whether that came instead of a yes or a no.
   heard?: string;
+  asked?: boolean;
 };
 
 export function readMove(reply: string): Move {
-  const verb = /^(SHOW|SAY|CLICK|DOUBLECLICK|TYPE|REPLACE|KEY|APP|SCROLL|WAIT|DONE|START|PASS|IGNORE)\b\s*(.*)$/;
+  const verb = /^(SHOW|SAY|CLICK|DOUBLECLICK|TYPE|REPLACE|KEY|APP|SCROLL|WAIT|DONE|START|PASS|IGNORE|AGAIN)\b\s*(.*)$/;
   // Now and then it makes up a move, such as SEND "Send" 1615,1002. That is a press.
   const press = (l: string) => (verb.test(l) ? l : l.replace(/^[A-Z]+(?=\s+"[^"]*"\s*\d+\s*,\s*\d+)/, "CLICK"));
   const lines = reply.trim().split("\n").map((l) => press(l.trim())).filter(Boolean);
@@ -108,7 +109,7 @@ export function readMove(reply: string): Move {
   else if (move.move === "key") move.key = after;
   else if (move.move === "app") move.name ??= /^"([^"]*)"/.exec(after)?.[1] ?? after;
   else if (move.move === "scroll") move.up = /^up\b/i.test(after);
-  if (move.move === "pass" || move.move === "ignore") move.say = "";
+  if (["pass", "ignore", "again"].includes(move.move)) move.say = "";
   // Typing sends nothing by itself; the click or key that does comes next. They are asked about that one
   // unless it says the press is harmless, so a word it made up asks too.
   else if (["click", "doubleclick", "key"].includes(move.move)) move.confirm = !/\[(opens|changes)\]$/i.test(tail);
@@ -231,6 +232,11 @@ const FIRST = (seconds: number) => ` They turned it on ${seconds} seconds ago to
 const CALLED =
   "You hear them through their microphone, and now and then it gets a word wrong. When they ask for nothing, as with a thank you or half a thought, SAY something short.";
 const MEANWHILE = "If that was for you, it comes first: it can change what they asked for, or put an end to it. If it wasn't, go on as before.";
+// While its question is up. With the sentence above, it answered what they said to each other three times out of four when they
+// had called it by name, and else it took every second "Send it to Tom instead" for talk among others. Called by name it is
+// quick to answer, and with the hint about the microphone it is quick to ignore, so the two differ a little.
+const NEITHER = (overheard?: boolean) =>
+  `That is neither a yes nor a no to your question, which is still up. Somebody else may be in the room. If it has nothing to do with what they asked you for, reply with the one word IGNORE. If it has, such as that it's the wrong person, other words${overheard ? ", another time, or a doubt about any of that" : " or another time"}, it comes first: do what it asks for, for example with REPLACE. If you don't know what that is, SAY a short question. If they didn't get your question${overheard ? ', as with "What?" or "What did you say?"' : ""}, or they read out what you wrote, reply with the one word AGAIN, and they hear it once more.`;
 
 // How far back "and the other one" can reach.
 const RECENT_MS = 10 * 60_000;
@@ -282,7 +288,7 @@ const LATER = /\b(?:remember|forget|remind|reminder|never|always|from now on|nex
 const KEEPS = "You keep nothing for later, but your other half does. If they want something remembered or forgotten, a reminder, or a rule that you stick to from now on, or ask you about one of these, your move is PASS.";
 
 // Something they said lately, and the answer. There is none if it wasn't for us, or was dropped for something newer.
-type Said = { at: number; ask: string; before?: string; heard?: string; say?: string };
+type Said = { at: number; ask: string; before?: string; overheard?: boolean; heard?: string; say?: string };
 const whole = ({ ask, before, heard }: Said) => ask + (before ? ` (And just before that: ${before})` : "") + (heard ? ` Then the microphone heard:${heard}` : "");
 
 export class Quick {
@@ -314,7 +320,7 @@ export class Quick {
     this.past.push({ at: Date.now(), ask, say });
   }
 
-  async look({ image, ask, did, circled, app, window, overheard, before, first, called, grown, heard }: Look): Promise<Move> {
+  async look({ image, ask, did, circled, app, window, overheard, before, first, called, grown, heard, asked }: Look): Promise<Move> {
     this.seen = image;
     // Asking again gets a new process, not a place in the queue behind the stuck one.
     if (ask != null && this.eye?.stuck) this.eye.close();
@@ -341,12 +347,12 @@ export class Quick {
       words.push(overheard ? `${OVERHEARD}${first && first < 60 ? FIRST(first) : ""}\nThe microphone heard: ${ask}` : called ? `They say to you, out loud: ${ask}\n${CALLED}` : `They say: ${ask}`);
       // People stop to think in the middle of a sentence.
       if (before) words.push(`Just before that it heard, and you left it alone: ${before}`, "If that was the start of the same sentence, take the two together. If they say the same thing again, it is for you.");
-      this.past.push({ at: Date.now(), ask, before });
+      this.past.push({ at: Date.now(), ask, before, overheard });
     }
     const last = this.past.at(-1);
     if (ask == null) {
       words.push(`${did} Here is the screen now. They asked: ${last && whole(last)}`);
-      if (heard) words.push(`Just now the microphone heard: ${heard}`, MEANWHILE);
+      if (heard) words.push(`Just now the microphone heard: ${heard}`, asked ? NEITHER(last?.overheard) : MEANWHILE);
       words.push("Your next move? DONE only when every part of that is finished. Line 2 only with DONE or a final press.");
       if (heard && last) last.heard = `${last.heard ?? ""} ${heard}`;
     }

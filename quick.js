@@ -349,21 +349,27 @@
         const nothing = ` Nothing you can see changed.${last.at ? " If that was a little beside it, the same move again, in its middle." : ""}`;
         let move = await think(
           did
-            ? { image: seen.image, did: still ? did + nothing : did, heard: hands ? hands.words() : "" }
+            ? { image: seen.image, did: still ? did + nothing : did, heard: hands ? hands.words() : "", asked: Boolean(asked) }
             : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown, first: q.first, called: q.spoken && !q.overheard },
         );
         if (!going()) return;
         // They said something to it, such as "What?", and it asks again.
         const back = asked && move.move !== "ignore";
-        // That was for somebody else, so the question is still the same.
-        if (asked && move.move === "ignore") move = asked;
-        asked = null;
+        // That was for somebody else, or they want to hear it again. Either way, the question is still the same.
+        const same = asked && ["ignore", "again"].includes(move.move);
+        if (same) move = asked;
         if (hands) {
           // Nothing is done while they talk. What they say can change it all, so the model looks again, but only once
           // before each step, or a room full of voices would keep it from ever getting there.
           const more = await hands.quiet();
           if (!going()) return;
+          // They went on, and the question is still up.
+          if (same && more && !listened) {
+            listened = true;
+            continue;
+          }
           if (move.move === "ignore" && !more && (doing.judging || ignored)) return leave(mine);
+          asked = null;
           ignored = move.move === "ignore";
           if (ignored || (more && !listened)) {
             [did, acted, listened] = [ignored ? "That was for somebody else." : "That move wasn't made, because they were talking.", false, true];
@@ -397,7 +403,7 @@
           speak(say);
           return handOver();
         }
-        if (move.move === "wait") {
+        if (move.move === "wait" || move.move === "again") {
           await sleep(500);
           [did, acted] = ["Waited a moment.", false];
           continue;
@@ -485,7 +491,7 @@
           if (yes !== true) {
             // Out loud they can also say something else. Until it has thought about that, there is nothing to press.
             show(question, spot, { busy: true });
-            [did, acted, asked] = [`That move wasn't made. You asked: ${question} They didn't say yes or no.`, false, move];
+            [did, acted, asked, listened] = [`That move wasn't made. You asked: ${question} They didn't say yes or no.`, false, move, false];
             continue;
           }
           open.what = "";
