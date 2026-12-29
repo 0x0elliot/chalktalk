@@ -199,6 +199,7 @@ It sees only the question and your answer, so nothing in a file or on a page can
 Everything else runs without asking, such as tests, a build, or an outright order like "make a new branch". Claude Code's
 [auto mode](https://code.claude.com/docs/en/permission-modes) checks those commands and blocks risky ones. A command can
 change a file too, or start a script that commits. It is told never to do that, but that is a rule it follows, not a lock.
+What your own Claude Code settings forbid, or ask you about first, it can't run at all, not even after a yes. Then it says so.
 
 It is your own Claude Code, with your sign-in and plan, your CLAUDE.md and your skills, but without your connectors
 (MCP servers), which would make it start slower and use more of your plan. Once started, it stays open, so the next

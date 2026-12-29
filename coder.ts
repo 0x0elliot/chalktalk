@@ -91,19 +91,25 @@ NO
 A yes can come in any words and any language, with thanks, and to only a part. Nothing is agreed to when they refuse, put all of it off, ask something back, only thank it, want something else done, or talk to somebody else. A microphone hears the whole room. So somebody else may have asked them something in between, and then their yes is the answer to that.`;
 
 // Files are open after any yes, these only when they were part of it.
-const VALUE = `(?:"[^"]*"|'[^']*'|\\\\.|[^\\s"'\\\\;&|])+`;
+const VALUE = `(?:"[^"]*"|'[^']*'|\\$\\([^)]*\\)|\\\\.|[^\\s"'\\\\;&|])+`;
 const git = (what: string) => new RegExp(`\\bgit(?:\\.exe)?["']?(?:\\s+-(?:[Cc]|-git-dir|-work-tree|-namespace|-config-env)\\s+${VALUE}|\\s+-${VALUE})*\\s+["']?${what}\\b`);
 const LOCKS: Array<[lock: string, command: RegExp]> = [
   ["COMMIT", git("commit")],
   ["PUSH", git("(?:(?:subtree|lfs)\\s+)?push")],
+  // These make a commit too, or change files on the way. As for a file, any yes will do.
+  ["YES", git("(?:merge|pull|rebase|revert|cherry-pick|am)(?!-)")],
   ["GITHUB", /\bgh(?:\.exe)?\s+(?!--|(?:[\w-]+\s+)?(?:view|list|status|diff|checks|search|watch)\b|api\b(?![^;|\n]*\s-(?:X|f|F|-method|-field|-raw-field|-input)))/],
 ];
 // A question with one of these in it may be about that too. Or it says that it isn't.
 const MORE = /\b(?:commit|push|pull request|PR\b|GitHub|merg|releas|issue|comment|review)/i;
-// To look for such words, or to print them, does none of that.
-const WORDS = /\b(?:[ef]?grep|rg|echo|printf)\s(?:"[^"]*"|'[^']*'|[^;&|\n"'])*/g;
+// To look for such words, or to print them, does none of that. But what stands in "$(…)" runs, so there it ends. The first
+// three are for a folder called "my echo app": what is in quotes, or behind a backslash, starts no command.
+const WORDS = /"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\b((?:[ef]?grep|rg|echo|printf)\s(?:"(?:[^"\\`$]|\\.|\$(?!\())*"|'[^']*'|\\.|[^\\"'`(;&|#\n])*)/gs;
 const EDITS = ["Edit", "Write", "NotebookEdit"];
 const NOT_YET = `They haven't said yes to that. Don't look for another way. Finish with what you found, and one question that starts with "Shall I" and names all you'd do.`;
+// Their own rules can want to be asked about a command, or auto mode has stopped it and leaves it to us. We can't tell which,
+// so a yes of theirs doesn't count here. Told only that there was none yet, Claude Code would ask them for it again and again.
+const STOPPED = `Claude Code's settings on this computer don't let you run this, and a yes from them doesn't change that. Don't look for another way, and don't ask them for it. Do without it, and say in a few words what you couldn't do.`;
 
 type Claude = Bun.Subprocess<"pipe", "pipe", "pipe">;
 type Call = { hook_event_name: string; tool_name: string; tool_input: { file_path?: string; command?: string } };
@@ -247,14 +253,16 @@ export class Coder {
   // Claude Code asks this before every command, and before it changes a file.
   async may({ hook_event_name: hookEventName, tool_name: tool, tool_input: { file_path: file = "", command = "" } }: Call) {
     if (hookEventName === "PreToolUse") {
-      const locks = LOCKS.filter(([, locked]) => locked.test(command.replace(/\\\r?\n/g, " ").replace(WORDS, ""))).map(([lock]) => lock);
+      const bare = command.replace(/\\\r?\n/g, " ").replace(WORDS, (all, words) => (words ? "" : all));
+      const locks = LOCKS.filter(([, locked]) => locked.test(bare)).map(([lock]) => lock);
       const open = locks.length ? await this.agreed() : [];
       // The rest of a command is for Claude Code's auto mode to judge.
       if (locks.every((lock) => open.includes(lock))) return {};
       return { hookSpecificOutput: { hookEventName, permissionDecision: "deny", permissionDecisionReason: NOT_YET } };
     }
+    if (!EDITS.includes(tool)) return { hookSpecificOutput: { hookEventName, decision: { behavior: "deny", message: STOPPED } } };
     const own = this.own.some((folder) => resolve(file).startsWith(resolve(folder) + sep));
-    const fine = EDITS.includes(tool) && (own || (await this.agreed()).length > 0);
+    const fine = own || (await this.agreed()).length > 0;
     return { hookSpecificOutput: { hookEventName, decision: fine ? { behavior: "allow" } : { behavior: "deny", message: NOT_YET } } };
   }
 
