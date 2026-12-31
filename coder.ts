@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Answer, Session } from "./listen.ts";
-import { alone, events } from "./quick.ts";
+import { alone, events, type Look, type Move } from "./quick.ts";
 
 // Its name among the sessions. When it runs listen.ts itself, that one gets it from the environment.
 export const OWN = "chalktalk-own";
@@ -22,7 +22,7 @@ Each message is a note from their screen, as JSON, with a picture of the screen.
 
 They see nothing of your work. Only the last message of your turn reaches them: it is read out loud and shown in a small bubble. So make it one to three short sentences, about thirty words in all, the way you'd say them to someone at the next desk, with the answer first. No headings, lists, code, paths or links, because nobody can listen to those. Leave out what they didn't ask about, unless they need to know it now. Text they'll want to use, like a draft or a command, goes on their clipboard, and you say in a sentence what it is.
 
-You look and try things out on your own, and you never ask for that: read, search, run the tests, start what you need. But before you change a file, commit, push, or send or publish anything, they have to say yes, even if they told you to do it. So find out everything you need first. Then end your turn with what you'd do, as one question that starts with "Shall I" and names all of it, such as: "The email goes out twice, once with the order and once with the payment. Shall I take out the first one and run the tests?" Their yes comes in a message of its own, maybe with others in between. "asked" in a message is the question of yours that they had seen by then. A yes is only ever to that one, even when you've asked another since. Then do exactly that, without what they took out, and don't ask about it again. Change files with Edit and Write, never with a command. Your own memory needs no yes: what they ask you to remember, you just write down there.
+You look and try things out on your own, and you never ask for that: read, search, run the tests, start what you need. But before you change a file, commit, push, or send or publish anything, they have to say yes, even if they told you to do it. So find out everything you need first. Then end your turn with what you'd do, as one question that starts with "Shall I" and names all of it, such as: "The email goes out twice, once with the order and once with the payment. Shall I take out the first one and run the tests?" Their yes comes in a message of its own, maybe with others in between. "asked" in a message is the question of yours that was on their screen when they said it. A yes is only ever to that one, even when you've asked another since. Then do exactly that, without what they took out, and don't ask about it again. When all they do is rule something out, as with "don't push it", they haven't said yes to the rest: ask again, without that part. Without "asked", none of your questions was on their screen any more, so a yes is to nothing: ask again, in one question that names all they want by now. "meanwhile" is what they've said to your quick half since their last note, and what it answered. That counts as if they had told you. Change files with Edit and Write, never with a command. Your own memory needs no yes: what they ask you to remember, you just write down there.
 
 You yourself, the app called Chalktalk, are in ${HERE}. To point at something on their screen, to click or type there for them, or to teach or draw something, read SKILL.md there: sections 1, 3 and 4 say how. Lessons go in ${LESSONS}. You are listening already, so never run "listen.ts start".`;
 
@@ -76,29 +76,47 @@ const YES = /^(?:(?:oh|ok|okay|alright|all right|well|navi|please) )*(?:yes|yeah
 // out of 60 where they can't.
 const JUDGE = "claude-sonnet-5-6";
 const AGREED = `Someone's helper has asked them for a yes to something on their computer. Then they said something. You find out what they agreed to, and answer in two lines.
-Line 1: in a few words, what it may change now, or "nothing". To look, or to run tests, changes nothing.
-Line 2: YES when it may change something now, or NO when it is nothing or you aren't sure. After YES come those of these words that belong to what it may do now: COMMIT (make a commit), PUSH (push it), GITHUB (change or start something on GitHub, such as a comment, a label or a run of the checks). A pull request takes all three. What the question itself leaves out ("without pushing") doesn't belong to it.
+Line 1: the words in which they say yes to it or tell it to do some of it, and what it may change now because of them. "None" when there are no such words. Words about what it should not do, or what stays as it is, are none. To look, or to run tests, changes nothing.
+Line 2: YES when it may change something now, or NO when there are no such words or you aren't sure. After YES come those of these words that belong to what it may do now: COMMIT (make a commit), PUSH (push it), GITHUB (change or start something on GitHub, such as a comment, a label or a run of the checks). A pull request takes all three. What the question itself leaves out ("without pushing") doesn't belong to it.
 
 Asked "Shall I rename the file, update the test, commit it and push it?", they could say:
-"Yes, but I'll push it myself." - Rename the file, update the test and commit it.
+"Yes, but I'll push it myself." - "Yes": rename the file, update the test and commit it.
 YES COMMIT
-"Go on then, only leave the test alone." - Rename the file, commit it and push it.
+"Go on then, only leave the test alone." - "Go on then": rename the file, commit it and push it.
 YES COMMIT PUSH
-"Fine, but hold off on the commit." - Rename the file and update the test.
+"Fine, but hold off on the commit." - "Fine": rename the file and update the test.
 YES
-"Certainly not." - Nothing, they refuse.
+"Don't push it." - None, they only say what it should not do.
+NO
+"Certainly not." - None, they refuse.
 NO
 
-A yes can come in any words and any language, with thanks, and to only a part. Nothing is agreed to when they refuse, put all of it off, ask something back, only thank it, want something else done, or talk to somebody else. A microphone hears the whole room. So somebody else may have asked them something in between, and then their yes is the answer to that.`;
+A yes can come in any words and any language, with thanks, and to only a part. But it has to be there. When they only rule something out, it asks them again, which is better than a change that they never agreed to. Nothing is agreed to when they refuse, put all of it off, ask something back, only thank it, want something else done, or talk to somebody else. A microphone hears the whole room. So somebody else may have asked them something in between, and then their yes is the answer to that.
+
+They may go on talking after a yes, while the helper is at it. That counts only when they take the yes back, or a part of it. What builds on that part goes with it: without the commit there is nothing to push. A question, another request or talk about something else leaves it as it was.`;
 
 // Files are open after any yes, these only when they were part of it.
 const VALUE = `(?:"[^"]*"|'[^']*'|\\$\\([^)]*\\)|\\\\.|[^\\s"'\\\\;&|])+`;
 const git = (what: string) => new RegExp(`\\bgit(?:\\.exe)?["']?(?:\\s+-(?:[Cc]|-git-dir|-work-tree|-namespace|-config-env)\\s+${VALUE}|\\s+-${VALUE})*\\s+["']?${what}\\b`);
 const LOCKS: Array<[lock: string, command: RegExp]> = [
   ["COMMIT", git("commit")],
-  ["PUSH", git("(?:(?:subtree|lfs)\\s+)?push")],
+  ["PUSH", git("(?:(?:(?:subtree|lfs)\\s+)?push|svn\\s+dcommit|send-pack)")],
   // These make a commit too, change their files, or throw changes away. As for a file, any yes will do.
-  ["YES", git("(?:merge|pull|rebase|revert|cherry-pick|am|apply|rm|mv|reset|restore|clean|stash(?!\\s+(?:list|show)\\b)|branch\\s[^;&|\\n]*-(?:[dD]|-delete)|(?:checkout|switch)(?!\\s+-[bc]\\b))(?!-)")],
+  [
+    "YES",
+    git(
+      `(?:${[
+        "add|merge|pull|rebase|revert|cherry-pick|am|apply|rm|mv|reset|restore|clean|gc|prune|replace|read-tree|checkout-index|update-ref|update-index|filter-branch|filter-repo",
+        "(?:stash|notes|sparse-checkout)(?!\\s+(?:list|show)\\b)",
+        "bisect(?!\\s+(?:log|view|visualize)\\b)",
+        "(?:checkout|switch)(?!\\s+-[bc]\\b)",
+        "(?:branch|tag)\\s(?:[^;&|\\n]*\\s)?-(?:[dDfmM]|-delete|-force|-move)",
+        "worktree\\s+(?:remove|move|prune)|reflog\\s+(?:expire|delete)|submodule\\s+(?:add|update|deinit|sync)|remote\\s+(?:add|remove|rm|rename|set-url|prune)",
+        // With one name it only reads that setting.
+        "config(?:\\s+--?[\\w-]+(?:=\\S+)?)*\\s+(?:--(?:unset|add|replace-all|edit)|set|unset|[a-zA-Z][\\w.-]*\\s+(?![-;&|<>\\d])\\S+)",
+      ].join("|")})(?!-)`,
+    ),
+  ],
   ["GITHUB", new RegExp(`\\b(?:gh|glab)(?:\\.exe)?(?:\\s+(?:-R|--repo)[\\s=]+${VALUE}|\\s+(?!-R\\s|--repo\\s)-${VALUE})*\\s+(?=[a-z])(?!(?:[\\w-]+\\s+)?(?:view|list|status|diff|checks|search|watch|clone|download)\\b|api\\b(?![^;|\\n]*\\s-(?:X|f|F|-method|-field|-raw-field|-input)))`)],
 ];
 // After a yes to a question with one of these in it, the other Claude will be needed soon.
@@ -117,12 +135,12 @@ const UNLOCKED = "On this computer, Claude Code isn't allowed to ask me before i
 
 type Claude = Bun.Subprocess<"pipe", "pipe", "pipe">;
 type Call = { hook_event_name: string; permission_mode?: string; tool_name?: string; tool_input?: { file_path?: string; command?: string } };
-// A question of ours, and what was said since. plain: it asks for a yes in words that we know, and nothing was said since.
-type Asked = { question: string; since: string[]; plain: boolean };
-const NONE = (): Asked => ({ question: "", since: [], plain: false });
+// A question of ours, and what was said since. offer: it asks for a yes in words that we know.
+type Asked = { question: string; offer: boolean; since: string[] };
+const NONE = (): Asked => ({ question: "", offer: false, since: [] });
 // What they said, and what they had on their screen by then: the picture, and a question of ours. When its turn comes, both
-// can be others. yes: this is a plain yes to that question.
-type Said = { ask: string; asked: string; since: string[]; yes: boolean };
+// can be others. yes: this is a plain yes to that question. later: what they've said since, while it waited or was being done.
+type Said = { ask: string; asked: string; since: string[]; yes: boolean; later: string[] };
 type Note = Said & { text: string; picture: string };
 
 export class Coder {
@@ -138,13 +156,15 @@ export class Coder {
   private own = [LESSONS];
   // What waits, what it works on or last did, since when, and what they agreed to with that, once somebody had to know.
   private notes: Note[] = [];
-  private job: Said & { began: number; agreed?: Promise<string[]> } = { ask: "", asked: "", since: [], yes: false, began: 0 };
+  private job: Said & { began: number; agreed?: Promise<string[]> } = { ask: "", asked: "", since: [], yes: false, later: [], began: 0 };
   private working = false;
   // Our last question that they've seen and said neither yes nor no to. They may ask something else in between, or have told us
   // in other words that they don't want it. And the one before it, as it was then, because the last one can have come up while
   // they were already answering that.
   private open = NONE();
   private before = NONE();
+  // What the quick half has settled with them since the last note.
+  private meanwhile: { at: number; line: string }[] = [];
   private clearing = false;
   // Whether this Claude Code asks us. It does so for the first time before it starts to think.
   private asks = false;
@@ -158,30 +178,65 @@ export class Coder {
   }
 
   add(line: string): void {
-    const note = JSON.parse(line) as { note?: string; asked?: string; screen?: unknown };
+    const note = JSON.parse(line) as { note?: string; asked?: string; meanwhile?: string[]; screen?: unknown };
     const ask = note.note ?? "";
     if (this.quiet) this.forget();
-    // Hands-free says which question they had seen when they began to speak, and so does the button. It has to be one of ours.
-    const { asked = this.open.question } = note;
-    const one = [this.open, this.before].find((it) => it.question === asked) ?? NONE();
-    const yes = one.plain && YES.test(ask.toLowerCase().replace(/[^\p{L}\s]+/gu, "").trim());
+    // A yes only counts for a question that was on their screen when they said it. Which one that was, the page knows. It has to
+    // be one of ours.
+    const one = (note.asked && [this.open, this.before].find((it) => it.question === note.asked)) || NONE();
+    const told = `They told the helper: "${ask}"`;
+    if (one.since.at(-1) === told) one.since.pop();
+    const since = [...one.since];
+    const yes = one.offer && !since.length && YES.test(ask.toLowerCase().replace(/[^\p{L}\s]+/gu, "").trim());
     note.asked = one.question || undefined;
-    this.notes.push({ text: JSON.stringify(note), ask, asked: one.question, since: [...one.since], yes, picture: note.screen ? this.picture() : "" });
+    const meanwhile = this.meanwhile.splice(0).filter(({ at }) => Date.now() - at < PAUSE_MS);
+    if (meanwhile.length) note.meanwhile = meanwhile.map(({ line }) => line);
     if (yes) this.refused(one.question);
-    if (one !== this.before) this.tell(`They told the helper: "${ask}"`);
+    if (one !== this.before) this.open.since.push(told);
+    this.later(told);
+    this.notes.push({ text: JSON.stringify(note), ask, asked: one.question, since, yes, later: [], picture: note.screen ? this.picture() : "" });
     this.next();
   }
 
   // They have this answer on their screen now. If it asks something, that's what a yes is for from now on.
   seen({ say, offer }: Answer): void {
-    if (say.includes("?")) [this.before, this.open] = [this.open, { question: offer ?? say, since: [], plain: Boolean(offer) }];
-    else this.tell(`The helper answered: "${say}"`);
+    if (say.includes("?")) [this.before, this.open] = [this.open, { question: offer ?? say, offer: Boolean(offer), since: [] }];
+    else this.open.since.push(`The helper answered: "${say}"`);
     this.next();
   }
 
-  private tell(line: string): void {
+  // The quick half settles much of it by itself: "Don't push anything today." - "Got it." Nobody asks us then, but it counts all
+  // the same. The locks hear of it at once, because a push can be a second away, and the slow half does with its next note.
+  async aside({ ask, heard, overheard, offer }: Look, settle: () => Promise<Move>): Promise<Move> {
+    const words = ask ?? heard;
+    if (!words) return settle();
+    const sure = ask != null && !overheard;
+    const lines = [`${sure ? "They told the helper" : "The microphone heard"}: "${words}"`];
+    if (sure) this.hold(lines[0]);
+    const move = await settle();
+    // It comes to us in a note.
+    if (["pass", "start"].includes(move.move)) return move;
+    // What it takes for talk among others can still be "I'll commit that myself". With a question up, the locks hear that too.
+    if (!sure && (offer || move.move !== "ignore")) this.hold(lines[0]);
+    if (move.move === "ignore") return move;
+    if (move.say) this.hold(lines[lines.push(`The helper answered: "${move.say}"`) - 1]);
+    this.meanwhile = [...this.meanwhile, ...lines.map((line) => ({ at: Date.now(), line }))].slice(-20);
+    return move;
+  }
+
+  private hold(line: string): void {
     this.open.since.push(line);
-    this.open.plain = false;
+    this.later(line);
+  }
+
+  // It can take back what they've agreed to, also when that has begun already, or still waits.
+  private later(line: string): void {
+    for (const one of [...this.notes, ...(this.working ? [this.job] : [])]) {
+      // The quick half may have had this one first.
+      if (one.later.at(-1) !== line) one.later.push(line);
+      one.yes = false;
+      if (one === this.job) this.job.agreed = undefined;
+    }
   }
 
   // They said no to it, or yes, and that is used up.
@@ -298,13 +353,18 @@ export class Coder {
     const bare = command.replace(/\\\r?\n/g, "").replace(WORDS, (all, words) => (words ? "" : all));
     const locks = edit ? ["YES"] : LOCKS.filter(([, locked]) => locked.test(bare)).map(([lock]) => lock);
     if (await this.opens(locks)) return {};
-    return { hookSpecificOutput: { hookEventName, permissionDecision: "deny", permissionDecisionReason: NOT_YET } };
+    const { asked, later } = this.job;
+    const why = asked && later.length ? `${NOT_YET} Since their yes: ${later.join(" ")}` : NOT_YET;
+    return { hookSpecificOutput: { hookEventName, permissionDecision: "deny", permissionDecisionReason: why } };
   }
 
   // Whether what they said opens all of these. A plain yes opens files by itself.
   private async opens(locks: string[]): Promise<boolean> {
     if (locks.every((lock) => lock === "YES" && this.job.yes)) return true;
-    const open = await this.agreed();
+    const asking = this.agreed();
+    const open = await asking;
+    // They've said something more meanwhile.
+    if (this.job.agreed !== asking) return this.opens(locks);
     return locks.every((lock) => open.includes(lock));
   }
 
@@ -319,11 +379,11 @@ export class Coder {
       }));
   }
 
-  private async understand({ ask, asked, since }: Said): Promise<string[]> {
+  private async understand({ ask, asked, since, later }: Said): Promise<string[]> {
     if (!asked) return [];
     // In the order it was said. The other way round, it took a yes to somebody else for one to us.
     const [, words, before] = /^(.*?)(?: \(Just before that: (.*)\))?$/s.exec(ask)!;
-    const talk = [`The helper asked: "${asked}"`, ...since, ...(before ? [`Then the microphone heard this: "${before}"`] : []), `Then they said: "${words}"`];
+    const talk = [`The helper asked: "${asked}"`, ...since, ...(before ? [`Then the microphone heard this: "${before}"`] : []), `Then they said: "${words}"`, ...later.map((line) => `After that: ${line}`)];
     const judge = Bun.spawn(
       [this.command!, "-p", talk.join("\n"), "--model", JUDGE, "--effort", "low", "--system-prompt", AGREED, "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"],
       { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: alone(), cwd: DESK, timeout: 20_000 },
@@ -337,6 +397,8 @@ export class Coder {
   stop(say = ""): boolean {
     this.notes.length = 0;
     this.forget();
+    // It takes a moment to close, and mustn't finish what they had said yes to.
+    Object.assign(this.job, { asked: "", yes: false, agreed: undefined });
     if (!this.working) return false;
     const { proc } = this;
     [this.proc, this.clearing] = [null, false];

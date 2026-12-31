@@ -87,6 +87,9 @@ export type Look = {
   // Hands-free: what the microphone heard since the last picture. And whether that came instead of a yes or a no.
   heard?: string;
   asked?: boolean;
+  // The other half's question that is on their screen, or that they've said yes to and it's at work on.
+  offer?: string;
+  agreed?: boolean;
 };
 
 export function readMove(reply: string): Move {
@@ -238,6 +241,16 @@ const MEANWHILE = "If that was for you, it comes first: it can change what they 
 const NEITHER = (overheard?: boolean) =>
   `That is neither a yes nor a no to your question, which is still up. Somebody else may be in the room. If it has nothing to do with what they asked you for, reply with the one word IGNORE. If it has, such as that it's the wrong person, other words${overheard ? ", another time, or a doubt about any of that" : " or another time"}, it comes first: do what it asks for, for example with REPLACE. If you don't know what that is, SAY a short question. If they didn't get your question${overheard ? ', as with "What?" or "What did you say?"' : ""}, or they read out what you wrote, reply with the one word AGAIN, and they hear it once more.`;
 
+// Without this it said "Got it, nothing gets pushed today" by itself, or took that for talk among others. The one who had asked
+// heard of one such sentence in five.
+const THEIRS = (offer: string, agreed?: boolean) =>
+  agreed ? `They have just said yes to your other half, and it's at work on that now: "${offer}"` : `On their screen is a question from your other half: "${offer}" It waits for a yes.`;
+const PASSES = "your move is PASS, because only your other half can do something about it.";
+const CONCERNS = `If what they say now is about that, such as a no, a limit, a doubt or a part of it, ${PASSES} They can also want something else from you meanwhile, and that you do as always.`;
+// Overheard, that made it take every fourth "yes" to somebody else for one to us. So it first judges without, and hears of the
+// question only when it wants to leave that sentence alone, or to settle it.
+const ANSWERS = `If what they said makes sense as an answer to exactly that, such as a no, "not now", "I'll do that myself", a limit, a doubt or a part of it, ${PASSES} If it is part of a talk with somebody in the room, or about anything else, the same move as before.`;
+
 // How far back "and the other one" can reach.
 const RECENT_MS = 10 * 60_000;
 
@@ -320,7 +333,7 @@ export class Quick {
     this.past.push({ at: Date.now(), ask, say });
   }
 
-  async look({ image, ask, did, circled, app, window, overheard, before, first, called, grown, heard, asked }: Look): Promise<Move> {
+  async look({ image, ask, did, circled, app, window, overheard, before, first, called, grown, heard, asked, offer, agreed }: Look): Promise<Move> {
     this.seen = image;
     // Asking again gets a new process, not a place in the queue behind the stuck one.
     if (ask != null && this.eye?.stuck) this.eye.close();
@@ -345,6 +358,7 @@ export class Quick {
       words.push(`In front now: ${app || "an app"}${window ? `, "${window}"` : ""}.`);
       if (circled) words.push(`They circled the area around ${Math.round(circled.x + circled.w / 2)},${Math.round(circled.y + circled.h / 2)}, ${circled.w} wide and ${circled.h} high.`);
       words.push(overheard ? `${OVERHEARD}${first && first < 60 ? FIRST(first) : ""}\nThe microphone heard: ${ask}` : called ? `They say to you, out loud: ${ask}\n${CALLED}` : `They say: ${ask}`);
+      if (offer && !overheard) words.push(`${THEIRS(offer, agreed)} ${CONCERNS}`);
       // People stop to think in the middle of a sentence.
       if (before) words.push(`Just before that it heard, and you left it alone: ${before}`, "If that was the start of the same sentence, take the two together. If they say the same thing again, it is for you.");
       this.past.push({ at: Date.now(), ask, before, overheard });
@@ -369,6 +383,7 @@ export class Quick {
     else if (move.text === "") slip = "That has no words to type. The same move again, with the words after the place.";
     else if (move.move === "app" ? !where() : known.size && !names.length && ["pass", "say"].includes(move.move) && wanted(ask ?? ""))
       slip = `One more thing to know. These apps are on this Mac: ${[...known.keys()].join(", ")}. If one of them is what they want, or has what they want in it, such as a folder or their mail, your move is APP with its name, like this:\nAPP "Finder"\nIf they want an app that isn't there, SAY you can't find it. If this isn't about an app, the same move as before.`;
+    else if (offer && overheard && ["ignore", "say"].includes(move.move)) slip = `One more thing to know. ${THEIRS(offer, agreed)} ${ANSWERS}`;
     if (slip) move = readMove(await eye.ask([{ type: "text", text: slip }], true));
     if (move.move === "app") {
       const found = where();

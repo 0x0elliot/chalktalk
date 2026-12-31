@@ -473,7 +473,8 @@ async function serve(): Promise<void> {
           if (!desktop) return json({ error: "the desktop app only" }, 403, headers);
           try {
             voice.ready();
-            return json(await quick.look(JSON.parse(await req.text()) as Look), 200, headers);
+            const look = JSON.parse(await req.text()) as Look;
+            return json(await coder.aside(look, () => quick.look(look)), 200, headers);
           } catch (e) {
             return json({ error: e instanceof Error ? e.message : String(e) }, 502, headers);
           }

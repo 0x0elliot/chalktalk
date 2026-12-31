@@ -3,6 +3,8 @@
     if (window.__sketchPoint && window.__sketchPoint.active) window.__sketchPoint.stop();
   } catch {}
   window.__sketchPoint = null;
+  // The slow half's question that was up when they opened this. What they type can be the answer.
+  const asks = window.__chalktalkQuick?.asks?.();
   if (window.__chalktalkQuick && !window.__chalktalkSaid) window.__chalktalkQuick.clear();
   if (window.__chalktalkWaiting) window.__chalktalkWaiting();
   window.__chalktalkWaiting = null;
@@ -521,7 +523,7 @@
     fetch(`http://127.0.0.1:47321/point?${K}`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ summary, ...result(), asked: SAID?.asked, strokes: undefined, already: told.length ? told : undefined, pageText, surface: SCREEN ? "screen" : "page", to: chosen || undefined, tab: window.__sketchTab }),
+      body: JSON.stringify({ summary, ...result(), asked: SAID ? SAID.asked : asks, strokes: undefined, already: told.length ? told : undefined, pageText, surface: SCREEN ? "screen" : "page", to: chosen || undefined, tab: window.__sketchTab }),
     })
       .then((r) => r.json())
       .then((s) => {
@@ -546,6 +548,7 @@
         ask: state.note || "What is this?",
         circled: state.bbox,
         grown,
+        offer: asks,
         agent: who,
         settle: () => heeded && heeded(),
         handOver: hand,

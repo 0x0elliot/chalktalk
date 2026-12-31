@@ -88,7 +88,11 @@
     wipe();
   }
 
+  // What it showed last, since when that is gone, and the slow half's question while it's up.
+  let [shown, gone, asks] = ["", -Infinity, ""];
   function wipe() {
+    if (root.isConnected) gone = performance.now();
+    asks = "";
     marks.innerHTML = "";
     bubble.style.display = "none";
     root.remove();
@@ -205,6 +209,7 @@
   }
 
   function show(text, spot, { busy = false, buttons = [] } = {}) {
+    shown = text;
     if (!root.isConnected) document.documentElement.append(root);
     const line = document.createElement("div");
     line.style.cssText = "display:flex;align-items:flex-start;gap:9px";
@@ -253,7 +258,7 @@
 
   async function fade(mine) {
     await sleep(leaves - performance.now());
-    while (mine === turn && (SCREEN ? SCREEN.over(bubble) : bubble.matches(":hover"))) await sleep(300);
+    while (mine === turn && ((SCREEN ? SCREEN.over(bubble) : bubble.matches(":hover")) || window.__chalktalkHands?.answering())) await sleep(300);
     if (mine !== turn) return;
     bubble.style.opacity = "0";
     marks.replaceChildren();
@@ -281,8 +286,8 @@
   // q: { ask, circled, agent() -> what the other half goes by, handOver(what was already said and done) }
   // Hands-free also { spoken: no box was open, overheard: it may not be for us, so nothing shows until that's clear,
   // before: what was heard just before, grown: it's the last question again, now that their sentence is longer,
-  // first: how many seconds ago hands-free went on, if nothing was for us yet, settle(): something came of it, so it must
-  // not be asked for once more }
+  // offer: the slow half's question that is up, or, agreed: that it's at work on, first: how many seconds ago hands-free went
+  // on, if nothing was for us yet, settle(): something came of it, so it must not be asked for once more }
   async function answer(q) {
     const hands = window.__chalktalkHands;
     if (q.overheard) turn++;
@@ -350,7 +355,7 @@
         let move = await think(
           did
             ? { image: seen.image, did: still ? did + nothing : did, heard: hands ? hands.words() : "", asked: Boolean(asked) }
-            : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown, first: q.first, called: q.spoken && !q.overheard },
+            : { image: seen.image, ask: q.ask, circled, app: seen.app, window: seen.window, overheard: doing.judging, before: q.before, grown: q.grown, first: q.first, called: q.spoken && !q.overheard, offer: q.offer, agreed: q.agreed },
         );
         if (!going()) return;
         // They said something to it, such as "What?", and it asks again.
@@ -363,11 +368,8 @@
           // before each step, or a room full of voices would keep it from ever getting there.
           const more = await hands.quiet();
           if (!going()) return;
-          // They went on, and the question is still up.
-          if (same && more && !listened) {
-            listened = true;
-            continue;
-          }
+          // They went on, and the question is still up. It may be about that: "I think", "eleven is better."
+          if (same && more) continue;
           if (move.move === "ignore" && !more && (doing.judging || ignored)) return leave(mine);
           asked = null;
           ignored = move.move === "ignore";
@@ -474,6 +476,14 @@
         const sends = MESSAGE.test(field) && (pressing || (move.move === "key" && move.key === "Enter"));
         const lasting = pressing && really.some((words) => LASTING.test(words));
         if ((move.confirm || lasting || sends) && !SAVING.test(name)) {
+          // It has to know everything they've said before it asks, or a yes would be to something that they've changed already.
+          if (hands && (await hands.quiet())) {
+            if (same) asked = move;
+            else did = "That move wasn't made, because they were talking.";
+            acted = false;
+            continue;
+          }
+          if (!going()) return;
           const words = move.say.includes("?") ? move.say : `${move.say} ${name ? `Press "${name}"?` : sends ? "Send it?" : "Go ahead?"}`.trim();
           if (back || what !== open.what) open = { what, question: words, since: performance.now() };
           // When somebody else talks meanwhile, it only stays up. To say it again after their every sentence would interrupt them.
@@ -491,7 +501,7 @@
           if (yes !== true) {
             // Out loud they can also say something else. Until it has thought about that, there is nothing to press.
             show(question, spot, { busy: true });
-            [did, acted, asked, listened] = [`That move wasn't made. You asked: ${question} They didn't say yes or no.`, false, move, false];
+            [did, acted, asked] = [`That move wasn't made. You asked: ${question} They didn't say yes or no.`, false, move];
             continue;
           }
           open.what = "";
@@ -552,7 +562,7 @@
   }
 
   // A session's short answer: { say, box?, offer? }, with box in this window's coordinates, and as an offer the question at
-  // its end, which they can say yes to now or later.
+  // its end. A yes to that counts while it's there.
   async function play({ say, box, offer }) {
     clear();
     const mine = turn;
@@ -568,7 +578,10 @@
     };
     const buttons = offer ? [button("Yes", true, agree), button("No", false, refuse)] : [];
     show(say, spot, { buttons });
-    if (hands && say.includes("?")) hands.offered(offer ?? say);
+    if (say.includes("?")) {
+      asks = offer || say;
+      if (hands) hands.offered(say, offer);
+    }
     // They may be talking to somebody. Should they go on for long, it isn't said out loud.
     if (hands) await hands.quiet();
     if (mine !== turn) return;
@@ -585,7 +598,7 @@
     await fetch(`${BASE}/point?${K}`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(note) });
     clear();
     const hands = window.__chalktalkHands;
-    if (hands) hands.answered();
+    if (hands) hands.answered(offer);
     (hands || window.__sketchPoint).follow();
     // Without hands-free, the box that shows how far it is stays up.
     return hands ? finish(turn, "On it.", null, [], false, BRIEF_MS) : speak("On it.");
@@ -602,5 +615,8 @@
     said,
     work: () => work,
     up: () => root.isConnected,
+    shown: () => shown,
+    asks: () => asks,
+    idle: () => (root.isConnected ? 0 : performance.now() - gone),
   };
 })();
