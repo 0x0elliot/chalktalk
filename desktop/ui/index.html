@@ -112,9 +112,9 @@
       let hands = null;
       window.__chalktalkHear = (event) => {
         active = true;
-        const ready = (hands ??= run("hands.js", "H").catch(() => invoke("hands_free", { on: false })));
+        const ready = (hands ??= run(event.learn ? "learn.js" : "hands.js", "H").catch(() => invoke("hands_free", { on: false })));
         if (event.off) hands = null;
-        ready.then(() => window.__chalktalkHands && window.__chalktalkHands.hear(event));
+        ready.then(() => (window.__chalktalkLearn || window.__chalktalkHands)?.hear(event));
       };
     </script>
   </body>

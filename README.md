@@ -229,7 +229,7 @@ up when there is something to read, and when you rest the pointer on it.
   waits until you've been quiet for a second, so you can go on: "Yes, but make it eleven." After half a minute without
   an answer it drops the question. For your files, "Navi, yes, do that" brings it back later. If you've just been
   talking to somebody, it works out from the words who that yes was for. For a final press it doesn't: any "yes" counts
-  there, and it can't tell voices apart, so one from somebody next to you counts too.
+  there. Until it knows your voice (see below), one from somebody next to you counts too.
 - **"Stop."** ends what it is doing. So does moving the mouse or typing. What it does in the background only stops when
   you say **"Navi, stop."** Within ten seconds of your yes, a "no, wait" is enough.
 - **"Stop listening."** turns hands-free off, and so does ⌃⌥H.
@@ -241,10 +241,30 @@ a grey ring, nothing you say is put into words, and an answer that is ready wait
 
 The first time, macOS asks whether Chalktalk may use the microphone.
 
+### Only your voice
+
+Pick **Learn my voice…** in Chalktalk's menu and read seven short lines out loud. It takes about half a minute. From then
+on, hands-free goes by your voice. What it knows to be somebody else isn't even put into words, and doesn't go to Claude.
+
+A short word can be too little to tell a voice by. Then it asks "Was that you?" before it sends, commits or pushes
+anything, and you say it once more with its name: "Navi, yes." Pressing the button works too. With any other sentence that
+it isn't sure about, it guesses from the words whether it was meant, as before.
+
+We tried it with recordings of 93 people, made to sound as if they all sat at the same desk. Of a lone "yes", "no" or
+"stop", it knew 9 in 10 at once, and took 2 in 100 of other people's for theirs. Of longer sentences it knew nearly all, and
+left out 9 in 10 of other people's. It gets worse with a cold, a new microphone or a voice much like yours. It is no
+protection against somebody who plays a recording of you.
+
+Your Mac does all of this itself. It keeps no sound, only some numbers that describe your voice, in
+`~/.chalktalk/my-voice.json`, and **Forget my voice** deletes them. The model is
+[WeSpeaker](https://github.com/wenet-e2e/wespeaker)'s ResNet34, trained on
+[VoxCeleb](https://mm.kaist.ac.kr/datasets/voxceleb/) and made smaller for Macs here
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+
 It hears everything around it. In our tests it took about 9 in 10 requests without its name, and left more than
 9 in 10 other sentences alone. When it leaves a request alone, say it again with "Navi" in front. "Chalktalk" works
-too, but Macs often misspell that one. It works best when nobody else talks close by. Every sentence it hears is a
-small request to Claude, so turn it off with the TV on. Unusual names come out spelled the way they sound. It is off
+too, but Macs often misspell that one. It works best when nobody else talks close by, or when it knows your voice. Every
+sentence it puts into words is a small request to Claude, so until it knows your voice, turn it off with the TV on. Unusual names come out spelled the way they sound. It is off
 after a restart or an update, and turns itself off when the screen locks. So far it only knows English words for
 "yes", "stop" and the like.
 

@@ -611,6 +611,7 @@
       if (window.__chalktalkHands) window.__chalktalkHands.free();
     },
     play,
+    speak,
     clear,
     said,
     work: () => work,

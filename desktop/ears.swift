@@ -5,13 +5,19 @@
 //   {"sentence":3,"words":"Open the downloads.","from":2.1,"to":0.4}   what they said so far, at every pause, and
 //                                                                  how many seconds ago. No words: it was a noise
 //   {"or":["Stuff.","Stop."], …}                                   for a word or two, also what it could have been
+//   {"maybe":true, …}                                              it knows its user's voice (voice.swift), and can't
+//                                                                  tell whether this was them
+//   {"other":true,"to":0.4}                                        somebody else said something. It isn't put into words
 //   {"taken":true}                                                 another app has the microphone now: a call, or one
 //                                                                  that types what they say. Until {"taken":false},
 //                                                                  what they say is for that app and isn't put into words
 //   {"problem":"permission"}                                       and it ends
-// To try it with a recording, 16-bit samples, 16,000 a second:   ears - < talk.pcm
+// With "learn" it gets to know their voice instead. It tells what they should read, and ends when it knows them:
+//   {"read":"Yes.","step":4,"of":7}, {"again":true} when it heard something else, {"learned":true}
+// To try it with a recording, 16-bit samples, 16,000 a second:   ears - < talk.pcm, or: ears learn - < talk.pcm
 import AVFoundation
 import CoreAudio
+import CoreML
 import Speech
 import Synchronization
 
@@ -192,19 +198,23 @@ final class Others: PropertyListenerDelegate {
 }
 
 /// Follows the sound step by step. At every pause, the whole sentence so far goes to be recognized.
-func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer, beside others: Others?) async {
-  typealias Sentence = (number: Int, sound: [Int16], from: TimeInterval, to: TimeInterval)
+func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer, beside others: Others?, for owner: Owner?) async {
+  typealias Sentence = (number: Int, sound: [Int16], from: TimeInterval, to: TimeInterval, maybe: Bool)
   let (pauses, pause) = AsyncStream.makeStream(of: Sentence.self)
   let clock = { ProcessInfo.processInfo.systemUptime }
   let words = Task {
     for await said in pauses {
       let (text, or) = (try? await recognizer.words(in: said.sound)) ?? ("", [])
-      tell(["sentence": said.number, "words": text, "or": or, "from": clock() - said.from, "to": clock() - said.to])
+      var event: [String: Any] = ["sentence": said.number, "words": text, "or": or, "from": clock() - said.from, "to": clock() - said.to]
+      if said.maybe { event["maybe"] = true }
+      tell(event)
       try? await recognizer.ready()
     }
   }
   var (meter, rest, sentence) = (Meter(), [Int16](), [Int16]())
   var (number, from, theirs) = (0, 0.0, false)
+  // Where in the sentence they went on after the last pause.
+  var part = 0
   for await piece in sound {
     rest += piece
     while rest.count >= STEP {
@@ -213,13 +223,26 @@ func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer, beside 
       sentence += step
       let event = meter.hear(step)
       if event == .starts || (event == .goesOn && sentence.count > LONG) {
-        (number, from, sentence, theirs) = (number + 1, clock(), sentence.suffix(LEAD), false)
+        (number, from, sentence, theirs, part) = (number + 1, clock(), sentence.suffix(LEAD), false, 0)
+      } else if event == .goesOn, part == 0 {
+        // All of it until now was somebody else.
+        (from, sentence) = (clock(), sentence.suffix(LEAD))
       }
       // An app that types what they say often lets go of the microphone right after their last word.
       theirs = theirs || others?.listen == true
       if event == .pauses {
         if theirs { tell(["sentence": number, "words": ""]) }
-        else { pause.yield((number, sentence, from, clock() - Double(PAUSE * STEP) / RATE)) }
+        else {
+          let to = clock() - Double(PAUSE * STEP) / RATE
+          let who = owner?.said(sentence[part...]) ?? .them
+          if who == .other {
+            sentence.removeSubrange(part...)
+            tell(["other": true, "to": clock() - to])
+          } else {
+            pause.yield((number, sentence, from, to, who == .maybe))
+            part = sentence.count
+          }
+        }
       } else if event != nil {
         if !theirs { tell(["talking": true]) }
       } else if meter.over { sentence = sentence.suffix(LEAD) }
@@ -229,16 +252,79 @@ func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer, beside 
   await words.value
 }
 
+/// They read these out loud, and from that it learns their voice. The short ones are the words that decide something.
+let LINES = [
+  "Navi, what's on my calendar for tomorrow morning?", "Open the downloads folder and show me the newest file.", "Send it to Maya instead, and say I'll be ten minutes late.",
+  "Yes.", "No.", "Stop.", "Go ahead.",
+]
+let SENTENCES = 3
+
+func learn(from sound: AsyncStream<[Int16]>, with recognizer: Recognizer) async throws {
+  let print = try VoicePrint(Owner.model)
+  let bare = { (words: String) in Set(words.lowercased().split { !$0.isLetter && $0 != "'" }.map(String.init)) }
+  var (meter, rest, sentence, read) = (Meter(), [Int16](), [Int16](), [[Int16]]())
+  let ask = { tell(["read": LINES[read.count], "step": read.count + 1, "of": LINES.count]) }
+  ask()
+  for await piece in sound {
+    rest += piece
+    while rest.count >= STEP {
+      let step = rest.prefix(STEP)
+      rest.removeFirst(STEP)
+      sentence += step
+      let event = meter.hear(step)
+      if event == .starts {
+        sentence = sentence.suffix(LEAD)
+        tell(["talking": true])
+      } else if event == nil, meter.over { sentence = sentence.suffix(LEAD) }
+      guard event == .pauses else { continue }
+      let (words, or) = (try? await recognizer.words(in: sentence)) ?? ("", [])
+      try? await recognizer.ready()
+      let line = bare(LINES[read.count])
+      let right = ([words] + or).contains { Double(bare($0).intersection(line).count) >= Double(line.count) * 0.6 && bare($0).count <= line.count + 3 }
+      let voice = spoken(sentence)
+      // They may stop for breath in the middle, so it only says so once they have read enough for it to be the whole line.
+      guard right else {
+        if bare(words).count >= line.count { tell(["again": true]) }
+        continue
+      }
+      // Somebody else read that one. A word alone never sounds much like the sentences.
+      let before = Array(read.prefix(SENTENCES).joined())
+      if !read.isEmpty, try Owner(print: print, known: [print.of(before)]).close(voice) < (read.count < SENTENCES ? 0.4 : 0.15) {
+        tell(["again": true])
+        continue
+      }
+      read.append(voice)
+      sentence = []
+      if read.count < LINES.count { ask(); continue }
+      try Owner(print: print, known: [print.of(before)] + read[SENTENCES...].map(print.of)).save()
+      return tell(["learned": true])
+    }
+  }
+}
+
 @main struct Ears {
   static func main() {
+    if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "compile" {
+      // The app's build does this once, because loading it from the source takes longer.
+      let done = DispatchSemaphore(value: 0)
+      Task.detached {
+        let made = try! await MLModel.compileModel(at: URL(fileURLWithPath: CommandLine.arguments[2]))
+        try! FileManager.default.moveItem(at: made, to: URL(fileURLWithPath: CommandLine.arguments[3]))
+        done.signal()
+      }
+      done.wait()
+      exit(0)
+    }
     Task {
-      let recording = CommandLine.arguments.contains("-")
+      let recording = CommandLine.arguments.contains("-"), learning = CommandLine.arguments.contains("learn")
       if !recording {
         guard await AVCaptureDevice.requestAccess(for: .audio) else { end("permission") }
       }
       let language = await SpeechTranscriber.supportedLocale(equivalentTo: .current) ?? Locale(identifier: "en-US")
       let recognizer = Recognizer(language: language)
       do { try await recognizer.ready() } catch { end("language") }
+      let owner: Owner?
+      do { owner = learning ? nil : try Owner() } catch { end("voice") }
       let (sound, more) = AsyncStream.makeStream(of: [Int16].self)
       let microphone = Microphone { more.yield($0) }
       if !recording {
@@ -255,7 +341,9 @@ func listen(to sound: AsyncStream<[Int16]>, with recognizer: Recognizer, beside 
         more.yield([Int16](repeating: 0, count: Int(RATE)))
         more.finish()
       }
-      await listen(to: sound, with: recognizer, beside: others)
+      if learning {
+        do { try await learn(from: sound, with: recognizer) } catch { end("voice") }
+      } else { await listen(to: sound, with: recognizer, beside: others, for: owner) }
       exit(0)
     }
     // Nobody is there to talk to it when the screen is locked, but others may be.
