@@ -10,17 +10,25 @@
   <body>
     <script>
       const { invoke } = window.__TAURI__.core;
+      const HELPER = "http://127.0.0.1:47321";
       window.__sketchTab = "screen";
       window.__chalktalkScreen = {
         capture: (area) => invoke("capture", { area: area || null }).catch(() => null),
-        done: () => invoke("done"),
+        done: () => {
+          if (window.__chalktalkHands) tidy();
+          return invoke("done");
+        },
         act: (a) => invoke("act", { act: a }),
         look: (after) => invoke("look", { after }),
         same: (x, y) => invoke("same", { x, y }),
         aim: (x, y, name, field) => invoke("aim", { x, y, name, field }),
         giveBack: () => invoke("give_back"),
         rest: (resting) => invoke("rest", { resting }),
+        attend: (resting) => invoke("attend", { resting }),
+        handsFree: (on) => invoke("hands_free", { on }),
         // A Mac tells a page about the pointer only while its window has the keyboard, and ours rarely does.
+        pointer: () => pointer,
+        typed: () => invoke("typed"),
         over: (el) => el.contains(document.elementFromPoint(pointer.x, pointer.y)),
       };
 
@@ -28,6 +36,7 @@
       let pointer = { x: -1, y: -1 };
       window.__chalktalkHit = (x, y) => {
         pointer = { x, y };
+        if (window.__chalktalkHands) window.__chalktalkHands.over(x, y);
         const el = document.elementFromPoint(x, y);
         const now = Boolean(el) && el !== document.documentElement && el !== document.body;
         if (now === hit) return;
@@ -35,10 +44,21 @@
         invoke("set_hit", { hit: now });
       };
 
+      // Without hands-free the window closes after every answer, and the page starts anew. With it both stay, so
+      // what is up is taken down one by one.
+      const tidy = () => {
+        hit = null;
+        if (window.__chalktalkQuick) window.__chalktalkQuick.clear();
+        if (window.__sketchExplainClose) window.__sketchExplainClose();
+        if (window.__chalktalkWaiting) window.__chalktalkWaiting();
+        window.__chalktalkWaiting = null;
+        if (window.__sketchPoint && window.__sketchPoint.active) window.__sketchPoint.stop();
+        window.__chalktalkHands.draw();
+      };
+
       // A lesson sent from a session, with no note behind it, waits in the helper. The overlay
       // stays loaded while hidden, so it watches for one and presents itself.
       let active = false;
-      const HELPER = "http://127.0.0.1:47321";
       const pending = async () => {
         const s = await (await fetch(`${HELPER}/status?tab=screen`)).json();
         if (s.lesson) return s.session || true;
@@ -63,24 +83,38 @@
       };
       watch();
 
-      window.__chalktalkStart = () => {
-        active = true;
-        hit = null;
-        fetch("http://127.0.0.1:47321/point.js")
+      // The helper has the scripts.
+      const run = (name, key) =>
+        fetch(`${HELPER}/${name}`)
           .then((r) => {
             if (!r.ok) throw new Error(String(r.status));
             return r.text();
           })
           .then((code) => (0, eval)(code))
-          .catch(() => {
+          .catch((e) => {
             const box = document.createElement("div");
             box.style.cssText =
               "position:fixed;top:24px;left:50%;transform:translateX(-50%);padding:12px 18px;border-radius:14px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;box-shadow:0 8px 24px #0004";
-            const hotkey = /Mac/.test(navigator.platform) ? "⌃⌥C" : "Ctrl+Alt+C";
+            const hotkey = /Mac/.test(navigator.platform) ? `⌃⌥${key}` : `Ctrl+Alt+${key}`;
             box.textContent = `Chalktalk isn't running. Paste /chalktalk listen into a Claude Code session, then press ${hotkey} again.`;
             document.body.append(box);
             setTimeout(() => window.__chalktalkScreen.done(), 5000);
+            throw e;
           });
+
+      window.__chalktalkStart = () => {
+        active = true;
+        hit = null;
+        run("point.js", "C").catch(() => {});
+      };
+
+      // Each line from ears.swift comes in here. A microphone that nobody listens to is turned off.
+      let hands = null;
+      window.__chalktalkHear = (event) => {
+        active = true;
+        const ready = (hands ??= run("hands.js", "H").catch(() => invoke("hands_free", { on: false })));
+        if (event.off) hands = null;
+        ready.then(() => window.__chalktalkHands && window.__chalktalkHands.hear(event));
       };
     </script>
   </body>

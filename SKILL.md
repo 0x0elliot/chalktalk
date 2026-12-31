@@ -16,7 +16,7 @@ Use its absolute path in every command, so the skill works from any folder and a
 Files: `check.ts` lints a lesson in 20 ms, `bench.ts` times the loop, `engine.js` draws (boxes, arrows, logos, thought bubbles,
 code with circled lines). `point.js` is the layer that lets the user circle something on a live page. `listen.ts` runs the local helper and the
 waiter that wakes you. `quick.ts` and `quick.js` are the fast half, which answers short questions before
-they reach you. `explain.js` plays a lesson back on their page. `voice.ts` is the voice, and
+they reach you. `coder.ts` is a Claude Code that the helper starts itself when no session listens. `hands.js` and `desktop/ears.swift` are hands-free, where the user just talks. `explain.js` plays a lesson back on their page. `voice.ts` is the voice, `chip.ts` runs it on a Mac's graphics chip, and
 `narrate.ts` records a lesson with it. `bookmarklet.ts` makes the bookmark. `page.html` is a full-page
 fallback for drawing over an image. Read the ones you need before the first lesson of a session.
 
@@ -60,6 +60,8 @@ fallback for drawing over an image. Read the ones you need before the first less
   `bun <skill-dir>/desktop.ts stop` and then `listen.ts stop`. Keep that order: the Mac app brings a
   stopped helper back.
 - "Start it when I log in" (Mac only): `bun <skill-dir>/desktop.ts login`, and `login off` undoes it.
+- "Listen to me" or "hands-free" (a Mac with macOS 26): tell the user to press ⌃⌥H and say "Navi", then
+  what they want. You can't turn it on for them.
 - "Update Chalktalk": `bun <skill-dir>/desktop.ts update`. It gets the new version from GitHub, builds it, and
   restarts the desktop app and the helper, in about a minute. If it fails, they keep the version they had; tell
   them the reason it prints. On a Mac the same thing is in Chalktalk's menu whenever there is a new version, and
@@ -156,6 +158,8 @@ Speed matters: the user is waiting at the screen. No fixed waits, no polling.
    settle, and does simple clicks, in a second or two, without waking you. You get what it can't settle:
    code, logs, accounts, reasons, real work and lessons. Then the note carries `already`, a list of what
    it said and did a moment ago. The user has seen all of that, so carry on from there and don't repeat it.
+   With no session listening, all this goes to a Claude Code that the helper starts itself. `/chalktalk listen`
+   is still worth it when the user wants the answers from a session that already knows their work.
 3. Tell the user: "Listening. Click Chalktalk, circle it, press Enter, talk, then Cmd+Enter." If they
    have no bookmark yet, point them to the README, or run `bun <skill-dir>/bookmarklet.ts <dir>` and open
    the page it writes so they can drag the button to their bookmarks bar.
@@ -179,7 +183,9 @@ Speed matters: the user is waiting at the screen. No fixed waits, no polling.
 
 **Just asking.** A note with `"mode": "ask"` came from the ask hotkey (⌃⌥A on a Mac, Ctrl+Alt+A
 elsewhere): the user skipped drawing and just asked. `screen` still holds the whole screenshot, so
-read it for context, but they may be asking about anything.
+read it for context, but they may be asking about anything. It can also come from hands-free (⌃⌥H on a Mac).
+Then `note` is what their Mac heard, and a name in it can be spelled the way it sounds: look for the real one
+on the screen or in the code.
 
 **Notes from the desktop app (any app on screen).** A note with `"surface": "screen"` came from the
 Chalktalk desktop app (`desktop/`, a Tauri app for Mac, Windows and Linux), not a web page. Its
@@ -673,7 +679,7 @@ An emoji in a `text` item is a quick pictogram (🏛️ ⚔️ 🚂 📈); one o
 One-line answers always speak with Phonon. A lesson is recorded by `narrate.ts` with one of two:
 
 - **Phonon** (default): Phonon 31M, a small open model (Apache-2.0) that runs locally for free, in English
-  only. It has two voices to pick from, Hadley and Easton. It downloads once into `~/.chalktalk/phonon`
+  only. It has two voices to pick from, Navi (Phonon's Hadley) and Easton. It downloads once into `~/.chalktalk/phonon`
   (about 65 MB). It does not report word timings, so cues are placed by where their phrase falls in the
   step.
 - **ElevenLabs** (optional): for a voice the user has there, with exact per-character timing. Never ask for

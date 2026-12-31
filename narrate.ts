@@ -133,15 +133,7 @@ function wav(samples: Float32Array): Uint8Array {
 let phonon: ReturnType<typeof speaker> | null = null;
 async function phononSound(words: string): Promise<Float32Array> {
   if (!words) return new Float32Array(0);
-  const say = await (phonon ??= speaker(phononVoice));
-  const pieces = await Array.fromAsync(say(words));
-  const whole = new Float32Array(pieces.reduce((n, piece) => n + piece.length, 0));
-  let at = 0;
-  for (const piece of pieces) {
-    whole.set(piece, at);
-    at += piece.length;
-  }
-  return whole;
+  return (await (phonon ??= speaker(phononVoice))).synth(words);
 }
 
 // When a phrase is reached, going by how far into the words it is. Phonon ends on a little silence, which
@@ -298,6 +290,7 @@ await Bun.write(stampFile, stamp);
 process.stdout.write(
   `wrote one ${Math.round(spoken.seconds)}s narration with ${used} and ${steps.length} cues to ${dir}${used === "elevenlabs" ? `, ${says.join(" ").length} ElevenLabs characters used` : ", free"}${missingNote}\n`,
 );
+process.exit(0);
 
 function applyCues(voice: string): string {
   const missing: string[] = [];

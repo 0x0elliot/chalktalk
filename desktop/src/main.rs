@@ -25,10 +25,12 @@ const HOTKEY: &str = "ctrl+alt+c";
 const VOICE_HOTKEY: &str = "ctrl+alt+v";
 const ASK_HOTKEY: &str = "ctrl+alt+a";
 #[cfg(target_os = "macos")]
+const HANDS_HOTKEY: &str = "ctrl+alt+h";
+#[cfg(target_os = "macos")]
 const UPDATE: &str = "Update Chalktalk";
-/// The voices in the menu, and what each says there. config.json has them in lower case, and voice.ts
-/// knows the first two. The first speaks until another is picked.
-const VOICES: [(&str, &str); 3] = [("Hadley", "Hadley"), ("Easton", "Easton"), ("ElevenLabs", "ElevenLabs (lessons only)")];
+/// The voices in the menu: how config.json calls each, its name, and what the menu says. voice.ts knows the first two.
+/// The first speaks until another is picked. Phonon's name for it is Hadley.
+const VOICES: [(&str, &str, &str); 3] = [("hadley", "Navi", "Navi"), ("easton", "Easton", "Easton"), ("elevenlabs", "ElevenLabs", "ElevenLabs (lessons only)")];
 
 /// There is an update, and our icon says so.
 static NEWER: AtomicBool = AtomicBool::new(false);
@@ -41,6 +43,8 @@ struct Tray {
     menu: Menu<tauri::Wry>,
     #[cfg(target_os = "macos")]
     update: MenuItem<tauri::Wry>,
+    #[cfg(target_os = "macos")]
+    hands: Option<CheckMenuItem<tauri::Wry>>,
 }
 
 fn config_path() -> PathBuf {
@@ -54,12 +58,12 @@ fn read_config() -> Value {
 fn current_voice() -> usize {
     let config = read_config();
     let picked = config["voice"].as_str().unwrap_or_default();
-    VOICES.iter().position(|(name, _)| name.eq_ignore_ascii_case(picked)).unwrap_or(0)
+    VOICES.iter().position(|(id, _, _)| id.eq_ignore_ascii_case(picked)).unwrap_or(0)
 }
 
 fn voice_label(voice: usize) -> String {
     let key = if cfg!(target_os = "macos") { "⌃⌥V" } else { "Ctrl+Alt+V" };
-    format!("Voice: {}  ({key} switches)", VOICES[voice].0)
+    format!("Voice: {}  ({key} switches)", VOICES[voice].1)
 }
 
 fn pick_voice(app: &AppHandle, voice: usize) {
@@ -67,8 +71,8 @@ fn pick_voice(app: &AppHandle, voice: usize) {
     if !config.is_object() {
         config = json!({});
     }
-    let (name, label) = VOICES[voice];
-    config["voice"] = json!(name.to_lowercase());
+    let (id, name, label) = VOICES[voice];
+    config["voice"] = json!(id);
     let path = config_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -137,6 +141,8 @@ struct Overlay {
     front: AtomicU32,
     capture: Mutex<Option<Capture>>,
     looked: Mutex<Option<Looked>>,
+    // When we last clicked or typed for them.
+    acted: Mutex<Option<Instant>>,
 }
 
 // The last picture the quick model was shown, and the words being read off it meanwhile.
@@ -168,6 +174,9 @@ struct Act {
     clicks: Option<u32>,
     // Lines to scroll, down when positive.
     scroll: Option<i32>,
+    // Where the app is that it opens.
+    #[cfg(target_os = "macos")]
+    open: Option<String>,
 }
 
 fn key_for(name: &str) -> Option<Key> {
@@ -192,6 +201,11 @@ fn key_for(name: &str) -> Option<Key> {
 fn act(app: AppHandle, act: Act) -> Result<bool, String> {
     let Some(window) = overlay(&app) else { return Ok(false) };
     let state = app.state::<Overlay>();
+    // As if they clicked it in the Dock: one that's open already comes to the front. It takes no permission.
+    #[cfg(target_os = "macos")]
+    if let Some(path) = act.open {
+        return Ok(Command::new("/usr/bin/open").arg("-a").arg(path).status().is_ok_and(|status| status.success()));
+    }
     let Ok(mut enigo) = Enigo::new(&Settings::default()) else { return Ok(false) };
     state.acting.store(true, Ordering::SeqCst);
     let _ = window.set_ignore_cursor_events(true);
@@ -236,7 +250,28 @@ fn act(app: AppHandle, act: Act) -> Result<bool, String> {
     }
     std::thread::sleep(Duration::from_millis(40));
     state.acting.store(false, Ordering::SeqCst);
+    *state.acted.lock().unwrap() = Some(Instant::now());
     if secret { Err("password".into()) } else { Ok(ok) }
+}
+
+/// Whether they pressed a key since our last move. Ours count as keys too, but they come before its end.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn typed(state: tauri::State<Overlay>) -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(source: i32, kind: u32) -> f64;
+    }
+    const HARDWARE: i32 = 1;
+    const KEY_DOWN: u32 = 10;
+    let pressed = unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, KEY_DOWN) };
+    state.acted.lock().unwrap().is_some_and(|at| pressed < at.elapsed().as_secs_f64())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn typed() -> bool {
+    false
 }
 
 /// macOS turns on secure input while a password box has the keyboard, in any app.
@@ -353,8 +388,9 @@ fn give_back(window: WebviewWindow, state: tauri::State<Overlay>) {
 }
 
 // An answer can point at the Dock, the menu bar or an open menu, so it is drawn over them. The question
-// box stays under them.
+// box stays under them, unless hands-free is on: its sign is in the menu bar.
 const OVER_WINDOWS: isize = 3;
+const OVER_MENU_BAR: isize = 25;
 const OVER_MENUS: isize = 102;
 
 fn set_level(window: &WebviewWindow, _level: isize) {
@@ -639,15 +675,41 @@ fn frontmost_window() -> (String, String, u32) {
     }
 }
 
-fn show(app: &AppHandle, mode: &str) {
-    let Some(window) = overlay(app) else { return };
-    let state = app.state::<Overlay>();
+/// Goes to the screen their pointer is on.
+fn come_over(window: &WebviewWindow) -> Option<Monitor> {
     let cursor = window.cursor_position().unwrap_or(PhysicalPosition::new(0.0, 0.0));
-    let Some(monitor) = monitor_under(&window, cursor) else { return };
+    let monitor = monitor_under(window, cursor)?;
+    let _ = window.set_position(*monitor.position());
+    let _ = window.set_size(*monitor.size());
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let (mp, ms) = (monitor.position(), monitor.size());
+    let top = (area.position.y - mp.y).max(0) as f64 / scale;
+    let left = (area.position.x - mp.x).max(0) as f64 / scale;
+    let bottom = ((mp.y + ms.height as i32) - (area.position.y + area.size.height as i32)).max(0) as f64 / scale;
+    let right = ((mp.x + ms.width as i32) - (area.position.x + area.size.width as i32)).max(0) as f64 / scale;
+    let _ = window.eval(&format!("window.__chalktalkSafe = {{ top: {top:.0}, right: {right:.0}, bottom: {bottom:.0}, left: {left:.0} }}"));
+    // Newer MacBooks have their camera in the middle of the menu bar, and nothing shows there.
+    #[cfg(target_os = "macos")]
+    {
+        let w = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Ok(ns) = w.ns_window() else { return };
+            let screen: Option<objc2::rc::Retained<objc2_app_kit::NSScreen>> = unsafe { objc2::msg_send![ns as *mut objc2::runtime::AnyObject, screen] };
+            if screen.is_some_and(|screen| screen.safeAreaInsets().top > 0.0) {
+                let _ = w.eval("window.__chalktalkSafe.camera = true");
+            }
+        });
+    }
+    Some(monitor)
+}
+
+/// Notes what they have in front, and how their screen looks before anything of ours is on it.
+fn take_in(app: &AppHandle, monitor: &Monitor) {
+    let state = app.state::<Overlay>();
     let (app_name, window_title, pid) = frontmost_window();
     state.front.store(pid, Ordering::SeqCst);
-    state.resting.store(false, Ordering::SeqCst);
-    let image = grab(&monitor, true);
+    let image = grab(monitor, true);
     // The Mac takes a second to load its text reader, so that happens while the first question is typed.
     static READER: Once = Once::new();
     let nearby = monitor.clone();
@@ -664,30 +726,70 @@ fn show(app: &AppHandle, mode: &str) {
         app: app_name,
         window: window_title,
     });
-    let _ = window.set_position(*monitor.position());
-    let _ = window.set_size(*monitor.size());
+}
+
+/// Shows our window. On a Mac, their app stays in front and keeps the keyboard.
+fn show_beside(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let shown = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns) = shown.ns_window() {
+                let _: () = unsafe { objc2::msg_send![ns as *mut objc2::runtime::AnyObject, orderFrontRegardless] };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn show(app: &AppHandle, mode: &str) {
+    let Some(window) = overlay(app) else { return };
+    let state = app.state::<Overlay>();
+    state.resting.store(false, Ordering::SeqCst);
+    let Some(monitor) = come_over(&window) else { return };
+    take_in(app, &monitor);
     let _ = window.set_ignore_cursor_events(false);
-    set_level(&window, OVER_WINDOWS);
-    let _ = window.show();
-    let _ = window.set_focus();
+    // The sign of hands-free stays in sight.
+    set_level(&window, if listening() { OVER_MENU_BAR } else { OVER_WINDOWS });
+    // An answer opens when it's ready. They may be typing somewhere by then.
+    if mode == "lesson" {
+        show_beside(&window);
+    } else {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
     state.showing.store(true, Ordering::SeqCst);
-    let area = monitor.work_area();
-    let (mp, ms) = (monitor.position(), monitor.size());
-    let top = (area.position.y - mp.y).max(0) as f64 / scale;
-    let left = (area.position.x - mp.x).max(0) as f64 / scale;
-    let bottom = ((mp.y + ms.height as i32) - (area.position.y + area.size.height as i32)).max(0) as f64 / scale;
-    let right = ((mp.x + ms.width as i32) - (area.position.x + area.size.width as i32)).max(0) as f64 / scale;
-    let _ = window.eval(&format!(
-        "window.__chalktalkSafe = {{ top: {top:.0}, right: {right:.0}, bottom: {bottom:.0}, left: {left:.0} }}; window.__chalktalkMode = {mode:?}; window.__chalktalkStart && window.__chalktalkStart()"
-    ));
+    let _ = window.eval(&format!("window.__chalktalkMode = {mode:?}; window.__chalktalkStart && window.__chalktalkStart()"));
+}
+
+/// Hands-free, no hotkey comes before a question. So this happens when one was heard, and the keyboard stays theirs.
+#[tauri::command(async)]
+fn attend(app: AppHandle, resting: bool) {
+    let Some(window) = overlay(&app) else { return };
+    let Some(monitor) = come_over(&window) else { return };
+    take_in(&app, &monitor);
+    let state = app.state::<Overlay>();
+    state.resting.store(resting, Ordering::SeqCst);
+    state.showing.store(true, Ordering::SeqCst);
+    give_back(window, state);
 }
 
 fn hide(app: &AppHandle) {
     let Some(window) = overlay(app) else { return };
     let state = app.state::<Overlay>();
     state.showing.store(false, Ordering::SeqCst);
-    let _ = window.hide();
-    let _ = window.eval("location.reload()");
+    if listening() {
+        // The sign that the microphone is on stays.
+        set_level(&window, OVER_MENU_BAR);
+        let _ = window.set_ignore_cursor_events(true);
+    } else {
+        let _ = window.hide();
+        let _ = window.eval("location.reload()");
+    }
     // A Mac leaves the keyboard with us after our window closes. If they moved on, it's already elsewhere.
     #[cfg(target_os = "macos")]
     if objc2_app_kit::NSRunningApplication::currentApplication().isActive() {
@@ -723,6 +825,104 @@ fn script(name: &str) -> Command {
 #[cfg(target_os = "macos")]
 fn start_helper() -> Option<Child> {
     script("listen.ts").args(["serve", "--hours", "0", "--with-app"]).stdout(Stdio::null()).spawn().ok()
+}
+
+/// ears.swift, while hands-free is on. The microphone is on for as long as it runs. It ends when we do, because it
+/// watches our end of its stdin.
+#[cfg(target_os = "macos")]
+static EARS: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Hands-free is on, and another app has the microphone: they are on a call, or it types what they say.
+/// Nothing of ours starts to talk then.
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+fn listening() -> bool {
+    EARS.lock().unwrap().is_some()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn listening() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn hands_free() {}
+
+/// Only there when this Mac could build it. It takes macOS 26.
+#[cfg(target_os = "macos")]
+fn ears() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.with_file_name("ears")).filter(|path| path.exists())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn hands_free(app: AppHandle, on: bool) {
+    if on == listening() {
+        return;
+    }
+    if on {
+        let _ = start_listening(&app);
+    } else if let Some(mut child) = EARS.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+        tell_page(&app, r#"{"off":true}"#);
+    }
+    if let Some(item) = app.state::<Tray>().hands.as_ref() {
+        let _ = item.set_checked(listening());
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn tell_page(app: &AppHandle, event: &str) {
+    if let Some(window) = overlay(app) {
+        let _ = window.eval(&format!("window.__chalktalkHear({event})"));
+    }
+}
+
+/// Everything it hears goes to the page, a line for each event.
+#[cfg(target_os = "macos")]
+fn start_listening(app: &AppHandle) -> Option<()> {
+    use std::io::{BufRead, BufReader};
+    let window = overlay(app)?;
+    let mut child = Command::new(ears()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let (id, heard) = (child.id(), child.stdout.take()?);
+    *EARS.lock().unwrap() = Some(child);
+    if !app.state::<Overlay>().showing.load(Ordering::SeqCst) {
+        come_over(&window);
+        let _ = window.set_ignore_cursor_events(true);
+        set_level(&window, OVER_MENU_BAR);
+        show_beside(&window);
+    }
+    tell_page(app, "{}");
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut problem = false;
+        for line in BufReader::new(heard).lines().map_while(Result::ok) {
+            problem |= line.contains("\"problem\"");
+            if line.contains("\"taken\"") {
+                TAKEN.store(line.contains("true"), Ordering::SeqCst);
+            }
+            tell_page(&app, &line);
+        }
+        TAKEN.store(false, Ordering::SeqCst);
+        // It ended by itself: something is wrong, or the screen was locked.
+        let mut ears = EARS.lock().unwrap();
+        if ears.as_ref().map(Child::id) != Some(id) {
+            return;
+        }
+        let ended = ears.take().and_then(|mut child| child.wait().ok());
+        drop(ears);
+        if !problem && !ended.is_some_and(|status| status.success()) {
+            tell_page(&app, r#"{"problem":"stopped"}"#);
+        }
+        tell_page(&app, r#"{"off":true}"#);
+        if let Some(item) = app.state::<Tray>().hands.as_ref() {
+            let _ = item.set_checked(false);
+        }
+    });
+    Some(())
 }
 
 #[cfg(target_os = "macos")]
@@ -878,7 +1078,7 @@ fn watch_for_lessons(app: AppHandle) {
             std::thread::sleep(Duration::from_secs(3));
         }
         std::thread::sleep(Duration::from_millis(1500));
-        if app.state::<Overlay>().showing.load(Ordering::SeqCst) {
+        if app.state::<Overlay>().showing.load(Ordering::SeqCst) || TAKEN.load(Ordering::SeqCst) {
             continue;
         }
         let Some(session) = waiting_lesson() else { continue };
@@ -899,10 +1099,13 @@ fn toggle(app: &AppHandle) {
 
 fn toggle_mode(app: &AppHandle, mode: &str) {
     let state = app.state::<Overlay>();
-    if state.showing.load(Ordering::SeqCst) && !state.resting.load(Ordering::SeqCst) {
-        hide(app);
-    } else {
+    if !state.showing.load(Ordering::SeqCst) || state.resting.load(Ordering::SeqCst) {
         show(app, mode);
+    } else if let (true, Some(window)) = (listening(), overlay(app)) {
+        // The page stays, so it has to clear up first.
+        let _ = window.eval("window.__chalktalkScreen.done()");
+    } else {
+        hide(app);
     }
 }
 
@@ -976,18 +1179,53 @@ fn set_hit(window: WebviewWindow, hit: bool) {
 }
 
 fn follow_cursor(app: AppHandle) {
+    let mut last = PhysicalPosition::new(0.0, 0.0);
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(33));
         let state = app.state::<Overlay>();
-        if !state.showing.load(Ordering::SeqCst) || state.acting.load(Ordering::SeqCst) {
+        let showing = state.showing.load(Ordering::SeqCst);
+        if !(showing || listening()) || state.acting.load(Ordering::SeqCst) {
             continue;
         }
         let Some(window) = overlay(&app) else { continue };
-        let (Ok(cursor), Ok(origin), Ok(scale)) = (window.cursor_position(), window.outer_position(), window.scale_factor()) else { continue };
+        let Ok(cursor) = window.cursor_position() else { continue };
+        // Hands-free can be on for hours. Then only the sign is up, and nothing changes under a pointer that rests.
+        if !showing && cursor == last {
+            continue;
+        }
+        last = cursor;
+        let (Ok(origin), Ok(scale)) = (window.outer_position(), window.scale_factor()) else { continue };
         let x = (cursor.x - origin.x as f64) / scale;
         let y = (cursor.y - origin.y as f64) / scale;
         let _ = window.eval(&format!("window.__chalktalkHit && window.__chalktalkHit({x:.1}, {y:.1})"));
     });
+}
+
+fn hotkeys() -> Vec<&'static str> {
+    let mut hotkeys = vec![HOTKEY, VOICE_HOTKEY, ASK_HOTKEY];
+    #[cfg(target_os = "macos")]
+    if ears().is_some() {
+        hotkeys.push(HANDS_HOTKEY);
+    }
+    hotkeys
+}
+
+/// While our menu is open, macOS holds back every press of a hotkey, and lets them all go at once when it closes: two of
+/// them turned hands-free on and right off again. So they rest that long, and the menu's own keys do the same.
+#[cfg(target_os = "macos")]
+fn rest_hotkeys_under_menu(app: &AppHandle) {
+    use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    for (moment, open) in unsafe { [(NSMenuDidBeginTrackingNotification, true), (NSMenuDidEndTrackingNotification, false)] } {
+        let app = app.clone();
+        let change = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+            for hotkey in hotkeys() {
+                let _ = if open { app.global_shortcut().unregister(hotkey) } else { app.global_shortcut().register(hotkey) };
+            }
+        });
+        // For as long as we run.
+        std::mem::forget(unsafe { NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(moment), None, None, &change) });
+    }
 }
 
 /// Login and a double-click can both open us, and two copies would both answer the hotkey.
@@ -1008,7 +1246,7 @@ fn main() {
         // either wish until our first submenu opens: then the menu closes and the keyboard leaves their app.
         .activate_ignoring_other_apps(false)
         .manage(Overlay::default())
-        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, look, same, aim, give_back, rest])
+        .invoke_handler(tauri::generate_handler![capture, done, set_hit, present, act, typed, look, same, aim, give_back, rest, attend, hands_free])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -1036,19 +1274,32 @@ fn main() {
                 std::thread::spawn(move || ask_for_access(access));
             }
 
-            let label = if cfg!(target_os = "macos") { "Explain something  ⌃⌥C" } else { "Explain something  Ctrl+Alt+C" };
-            let explain = MenuItemBuilder::with_id("explain", label).build(app)?;
-            let ask_label = if cfg!(target_os = "macos") { "Just ask  ⌃⌥A" } else { "Just ask  Ctrl+Alt+A" };
-            let ask = MenuItemBuilder::with_id("ask", ask_label).build(app)?;
+            // A Mac shows an item's keys itself, and they work while the menu is open.
+            let item = |id: &str, label: &str, keys: &str| {
+                if cfg!(target_os = "macos") {
+                    MenuItemBuilder::with_id(id, label).accelerator(keys).build(app)
+                } else {
+                    MenuItemBuilder::with_id(id, format!("{label}  {keys}")).build(app)
+                }
+            };
+            let explain = item("explain", "Explain something", "Ctrl+Alt+C")?;
+            let ask = item("ask", "Just ask", "Ctrl+Alt+A")?;
             let current = current_voice();
             let voices = VOICES
                 .iter()
                 .enumerate()
-                .map(|(i, (name, label))| CheckMenuItemBuilder::with_id(*name, label).checked(i == current).build(app))
+                .map(|(i, (id, _, label))| CheckMenuItemBuilder::with_id(*id, label).checked(i == current).build(app))
                 .collect::<Result<Vec<_>, _>>()?;
             let voice = voices.iter().fold(SubmenuBuilder::new(app, voice_label(current)), |menu, item| menu.item(item)).build()?;
             let quit = MenuItemBuilder::with_id("quit", "Quit Chalktalk").build(app)?;
-            let menu = MenuBuilder::new(app).item(&explain).item(&ask).item(&voice).separator().item(&quit).build()?;
+            let mut menu = MenuBuilder::new(app).item(&explain).item(&ask);
+            #[cfg(target_os = "macos")]
+            let hands = ears().map(|_| CheckMenuItemBuilder::with_id("hands-free", "Hands-free").accelerator("Ctrl+Alt+H").checked(false).build(app)).transpose()?;
+            #[cfg(target_os = "macos")]
+            if let Some(item) = &hands {
+                menu = menu.item(item);
+            }
+            let menu = menu.item(&voice).separator().item(&quit).build()?;
             let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("Chalktalk");
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
@@ -1059,9 +1310,11 @@ fn main() {
                     "ask" => toggle_mode(app, "ask"),
                     "quit" => app.exit(0),
                     #[cfg(target_os = "macos")]
+                    "hands-free" => hands_free(app.clone(), !listening()),
+                    #[cfg(target_os = "macos")]
                     "update" => update(app.clone()),
                     id => {
-                        if let Some(voice) = VOICES.iter().position(|(name, _)| *name == id) {
+                        if let Some(voice) = VOICES.iter().position(|(voice, _, _)| *voice == id) {
                             pick_voice(app, voice);
                         }
                     }
@@ -1075,6 +1328,8 @@ fn main() {
                 update: MenuItemBuilder::with_id("update", UPDATE).build(app)?,
                 #[cfg(target_os = "macos")]
                 menu,
+                #[cfg(target_os = "macos")]
+                hands,
             });
             #[cfg(target_os = "macos")]
             {
@@ -1095,15 +1350,20 @@ fn main() {
                             next_voice(app);
                         } else if shortcut.key == Code::KeyA {
                             toggle_mode(app, "ask");
+                        } else if shortcut.key == Code::KeyH {
+                            #[cfg(target_os = "macos")]
+                            hands_free(app.clone(), !listening());
                         } else {
                             toggle(app);
                         }
                     })
                     .build(),
             )?;
-            app.global_shortcut().register(HOTKEY)?;
-            app.global_shortcut().register(VOICE_HOTKEY)?;
-            app.global_shortcut().register(ASK_HOTKEY)?;
+            for hotkey in hotkeys() {
+                app.global_shortcut().register(hotkey)?;
+            }
+            #[cfg(target_os = "macos")]
+            rest_hotkeys_under_menu(app.handle());
 
             follow_cursor(app.handle().clone());
             Ok(())

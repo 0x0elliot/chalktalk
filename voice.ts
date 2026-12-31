@@ -1,17 +1,20 @@
 // Chalktalk's own voice: Phonon 31M, a small open model that runs on this computer, free and offline.
-// This is its WebAssembly build, made for web pages. Bun runs it too, so there is nothing else to install.
-//   echo "Hello there." | bun voice.ts > hello.pcm     (32-bit floats, 24,000 a second)
+// A Mac with an Apple chip runs it on the graphics chip, where nothing else gets in its way. Others use the processor.
+//   bun voice.ts     loads it once, and says what's wrong if that doesn't work
 import { readFileSync } from "node:fs";
 import { rename } from "node:fs/promises";
 import { homedir } from "node:os";
-import { fileURLToPath } from "node:url";
+import { pathToFileURL } from "node:url";
+import type { PhononTTS } from "phonon-tts";
 
 const HUB = "https://huggingface.co/gradium";
 const MODEL = "phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f";
 const CATALOG = "phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36";
 const PARTS = ["model.q8.gguf", "tokenizer.json", "config.json"].map((name) => `${MODEL}/${name}`);
-// The ones in the desktop app's menu, which is written in main.rs. The first speaks until another is picked.
+// The ones in the desktop app's menu, which is written in main.rs and calls the first one Navi. That one speaks until
+// another is picked.
 const VOICES = ["Hadley", "Easton"];
+const CHIP = process.platform === "darwin" && process.arch === "arm64";
 export const RATE = 24000;
 
 // Read each time, so that a voice picked in the menu is the next one heard.
@@ -48,64 +51,99 @@ export async function download(): Promise<void> {
     for (const name of VOICES) await voiceFile(name);
   };
   await Promise.all([...PARTS.map(kept), voices()]);
+  // The first time, the Mac has to translate the model for its graphics chip. That takes seconds, so nobody should wait for it.
+  if (CHIP) await Bun.spawn([process.execPath, import.meta.path], { stdout: "ignore", stderr: "ignore" }).exited;
 }
 
-// Loading takes a fifth of a second. What comes back turns words into sound, 80 ms at a time.
-export async function speaker(name = chosen()): Promise<(words: string) => AsyncGenerator<Float32Array>> {
-  const { default: start, Model } = await import("phonon-tts/raw");
-  const bytes = (file: string) => Bun.file(file).bytes();
-  await start({ module_or_path: await bytes(fileURLToPath(import.meta.resolve("phonon-tts/wasm/phonon_tts_simd_bg.wasm"))) });
-  const [weights, tokenizer, config] = await Promise.all(PARTS.map(async (part) => bytes(await kept(part))));
-  const model = await Model.load(weights, tokenizer, config, "q8", "en", null, null, "cpu");
-  const voice = model.add_voice(await bytes(await voiceFile(name)));
-  return async function* (words) {
-    model.start_generation(voice, words, 0.3, 1n);
-    while (model.next_chunk() !== undefined) {
-      for (let sound = await model.generation_step(); sound; sound = await model.generation_step()) yield sound;
-    }
-  };
+export async function speaker(name = chosen()): Promise<PhononTTS> {
+  const { PhononTTS } = await import("phonon-tts");
+  const [q8, tokenizer, config, voice] = (await Promise.all([...PARTS.map(kept), voiceFile(name)])).map((file) => pathToFileURL(file));
+  return PhononTTS.load({
+    lang: "en",
+    model: { weights: { q8 }, tokenizer, config, voices: { [name]: voice } },
+    cache: false,
+    ...(CHIP && { device: "webgpu", workerUrl: new URL("./chip.ts", import.meta.url) }),
+  });
 }
 
-// For the helper. The model fills about 350 MB while it's loaded, so it isn't kept. One process with it
-// loaded waits from the moment the hotkey is pressed; it says one thing and ends, and the next one waits.
+// Between the helper and the process that speaks for it. No words means stop, no sound means that was all.
+type Line = { id: number; words?: string };
+type Sound = { id: number; sound?: Uint8Array };
+type Speaking = { child: Bun.Subprocess; name: string; lines: Map<number, ReadableStreamDefaultController<Uint8Array>> };
+
+// For the helper. The model fills about 300 MB while it's loaded, so it isn't kept for good. A process of its own has it, from
+// the moment a question is coming until nothing was said for five minutes.
 export class Voice {
-  private waiting: Bun.Subprocess<"pipe", "pipe", "ignore"> | null = null;
-  private name = "";
+  private speaking: Speaking | null = null;
+  private count = 0;
   private unused: Timer | undefined;
 
-  ready(): void {
+  ready(): Speaking {
     const name = chosen();
-    if (!this.waiting || this.waiting.exitCode !== null || this.name !== name) {
-      this.waiting?.kill();
-      this.name = name;
-      this.waiting = Bun.spawn([process.execPath, import.meta.path, name], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    if (this.speaking?.name !== name) {
+      this.speaking?.child.kill();
+      this.speaking = this.load(name);
     }
-    clearTimeout(this.unused);
-    this.unused = setTimeout(() => this.waiting?.kill(), 5 * 60_000);
+    this.rest();
+    return this.speaking;
   }
 
   say(words: string): ReadableStream<Uint8Array> {
-    this.ready();
-    const now = this.waiting!;
-    this.waiting = null;
-    now.stdin.write(words);
-    now.stdin.end();
-    this.ready();
-    return now.stdout;
+    const { child, lines } = this.ready();
+    const id = ++this.count;
+    return new ReadableStream({
+      start(line) {
+        lines.set(id, line);
+        child.send({ id, words } satisfies Line);
+      },
+      cancel() {
+        if (lines.delete(id)) child.send({ id } satisfies Line);
+      },
+    });
+  }
+
+  private load(name: string): Speaking {
+    const lines: Speaking["lines"] = new Map();
+    const child = Bun.spawn([process.execPath, import.meta.path, name], {
+      stdio: ["ignore", "ignore", "ignore"],
+      ipc: ({ id, sound }: Sound) => {
+        this.rest();
+        const line = lines.get(id);
+        if (sound) line?.enqueue(sound);
+        else if (lines.delete(id)) line?.close();
+      },
+      onExit: () => {
+        for (const line of lines.values()) line.close();
+        lines.clear();
+        if (this.speaking?.child === child) this.speaking = null;
+      },
+    });
+    return { child, name, lines };
+  }
+
+  private rest(): void {
+    clearTimeout(this.unused);
+    this.unused = setTimeout(() => this.speaking?.child.kill(), 5 * 60_000);
   }
 }
 
 if (import.meta.main) {
-  // The model prints a line as it loads, which would land in the sound.
-  console.log = console.error;
-  const say = await speaker(Bun.argv[2]);
-  const words = await Bun.stdin.text();
-  const out = Bun.stdout.writer();
-  if (words.trim()) {
-    for await (const sound of say(words)) {
-      out.write(sound);
-      await out.flush();
-    }
+  const loading = speaker(Bun.argv[2]);
+  const send = (sound: Sound) => process.send!(sound);
+  const lines = new Map<number, AbortController>();
+  process.on("message", async ({ id, words }: Line) => {
+    if (words === undefined) return lines.get(id)?.abort();
+    const line = new AbortController();
+    lines.set(id, line);
+    for await (const sound of (await loading).stream(words, { signal: line.signal })) send({ id, sound: new Uint8Array(sound.buffer) });
+    lines.delete(id);
+    send({ id });
+  });
+  process.on("disconnect", () => process.exit());
+  const { device } = await loading;
+  if (!process.send) {
+    // Not to the normal output: during an update the helper from before starts this file, and plays what comes out there.
+    console.error(`The voice works. It runs on the ${device === "webgpu" ? "graphics chip" : "processor"}.`);
+    process.exit();
   }
-  await out.end();
 }

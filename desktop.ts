@@ -1,6 +1,6 @@
 import { $ } from "bun";
 import { constants, openSync, statSync } from "node:fs";
-import { access, chmod, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, appendFile, chmod, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -95,7 +95,7 @@ async function plist(path: string, value: object): Promise<void> {
 
 // macOS ties its permissions to whoever signed the app. Signed with a key of this Mac's own, a rebuilt app is
 // still the same app, and nobody has to allow it again.
-async function sign(app: string): Promise<void> {
+async function sign(...programs: string[]): Promise<void> {
   const name = "Chalktalk on this Mac";
   // codesign only takes keys from the keychains listed in the home it runs in. It gets a home of its own for
   // this, so the person's keychains and their list stay as they are.
@@ -115,7 +115,10 @@ async function sign(app: string): Promise<void> {
     await $`security list-keychains -d user -s ${keychain}`.env(there).quiet();
     await $`security import ${KEY_FILE} -k ${keychain} -P chalktalk -T /usr/bin/codesign`.env(there).quiet();
     await $`security set-key-partition-list -S apple-tool:,apple: -s -k chalktalk ${keychain}`.env(there).quiet();
-    await $`codesign --force --options runtime --sign ${name} ${app}`.env(there).quiet();
+    // Without this, macOS never lets a signed program use the microphone, and doesn't even ask.
+    const rights = join(home, "rights.plist");
+    await plist(rights, { "com.apple.security.device.audio-input": true });
+    await $`codesign --force --options runtime --entitlements ${rights} --sign ${name} ${programs}`.env(there).quiet();
   } finally {
     await $`security delete-keychain ${keychain}`.env(there).quiet().nothrow();
     await rm(home, { recursive: true, force: true });
@@ -140,10 +143,18 @@ async function bundle(): Promise<void> {
     LSUIElement: true,
     // The helper is plain http on this machine.
     NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
+    // macOS shows this when it asks for the microphone, which it does when hands-free is first turned on.
+    NSMicrophoneUsageDescription: "Hands-free listens for what you want Chalktalk to do. Your Mac turns it into words itself, and no sound leaves it.",
+    // And these when it first looks into a project that is in one of these folders.
+    ...Object.fromEntries(["Documents", "Desktop", "Downloads"].map((folder) => [`NS${folder}FolderUsageDescription`, "Chalktalk looks into your projects and files here when you ask about them, and changes nothing before you say yes."])),
   });
-  await cp(BINARY, join(MADE, "Contents", "MacOS", "Chalktalk"));
+  await cp(BINARY, inside(MADE));
   await cp(join(PROJECT, "icons", "icon.icns"), join(MADE, "Contents", "Resources", "icon.icns"));
-  await sign(MADE);
+  // Hands-free needs what came with macOS 26. An older Mac can't build it, and gets the app without it.
+  const ears = join(dirname(inside(MADE)), "ears");
+  const made = await $`swiftc -O -parse-as-library ${join(PROJECT, "ears.swift")} -o ${ears}`.quiet().nothrow();
+  if (made.exitCode !== 0) await appendFile(LOG_FILE, `\nThe app has no hands-free, because this didn't build:\n${made.stderr}`);
+  await sign(...(made.exitCode === 0 ? [ears] : []), MADE);
 }
 
 async function install(): Promise<void> {
@@ -158,7 +169,7 @@ async function install(): Promise<void> {
   await $`mv ${MADE} ${APP}`.quiet();
   // To macOS an app signed by someone else is a different app. Its old switches would stay on and do nothing,
   // so they are cleared and macOS asks again.
-  if (!known) for (const service of ["Accessibility", "ScreenCapture"]) await $`tccutil reset ${service} ${ID}`.quiet().nothrow();
+  if (!known) for (const service of ["Accessibility", "ScreenCapture", "Microphone"]) await $`tccutil reset ${service} ${ID}`.quiet().nothrow();
   out(`Installed ${APP}. ${known ? "It keeps the permissions it has." : "macOS now asks for Accessibility, then Screen Recording: Chalktalk needs both to click and to see."}`);
 }
 
@@ -267,7 +278,7 @@ async function login(on: boolean): Promise<void> {
 }
 
 // If the app was moved, macOS still looks for it in the old place at login. The app runs us at every start.
-if (MAC && (await Bun.file(PROGRAM).exists()) && (await Bun.file(LOGIN_FILE).exists()) && !(await Bun.file(LOGIN_FILE).text()).includes(`<string>${PROGRAM}</string>`)) await openAtLogin();
+if (MAC && (await Bun.file(PROGRAM).exists()) && (await Bun.file(LOGIN_FILE).exists()) && !(await Bun.file(LOGIN_FILE).text()).includes(`<string>${PROGRAM}</string>`)) await openAtLogin().catch(() => {});
 
 if (command === "start") await start();
 else if (command === "stop") out((await stop()) ? "The desktop app stopped." : "The desktop app is not running.");

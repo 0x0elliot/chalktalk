@@ -2,6 +2,7 @@ import { chmod, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Coder, OWN } from "./coder.ts";
 import { pageKey, sameKey } from "./key.ts";
 import { Quick, type Look } from "./quick.ts";
 import { download, Voice } from "./voice.ts";
@@ -12,7 +13,7 @@ const HOME = `${homedir()}/.chalktalk`;
 const TOKEN_FILE = `${HOME}/token`;
 const BLOCKED_FILE = `${HOME}/blocked.json`;
 const SEEN_FILE = `${HOME}/seen-sites.json`;
-const SCRIPTS = new Set(["point.js", "engine.js", "explain.js", "quick.js"]);
+const SCRIPTS = new Set(["point.js", "engine.js", "explain.js", "quick.js", "hands.js"]);
 const DESKTOP_ORIGINS = new Set(["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"]);
 const RECENT_LIMIT = 12;
 const LONG_POLL_MS = 50_000;
@@ -34,7 +35,7 @@ function positional(): string[] {
   return out;
 }
 
-const sessionName = flag("name", basename(process.cwd()));
+const sessionName = flag("name", process.env.CHALKTALK_SESSION ?? basename(process.cwd()));
 const agentName = flag("as", "").slice(0, 40);
 
 function out(line: string): void {
@@ -70,7 +71,7 @@ async function internal(path: string, body?: unknown): Promise<Response | null> 
   }
 }
 
-type Session = {
+export type Session = {
   name: string;
   agent: string;
   waiter: ((line: string | null) => void) | null;
@@ -95,8 +96,9 @@ type Session = {
   startedAt: number;
 };
 
-// A short answer from the session: said out loud, with a ring on the thing it's about when there is one.
-type Answer = { say: string; rect?: { x: number; y: number; w: number; h: number }; selector?: string; text?: string };
+// A short answer from the session: said out loud, with a ring on the thing it's about when there is one. An offer is the
+// question it ends with, when they can say yes to that.
+export type Answer = { say: string; offer?: string; rect?: { x: number; y: number; w: number; h: number }; selector?: string; text?: string };
 
 const bundles = new Map<string, Promise<string | null>>();
 function bundle(entry: string): Promise<string | null> {
@@ -206,41 +208,49 @@ async function serve(): Promise<void> {
   let lastActivity = Date.now();
   let lastAgent = "";
 
+  const fresh = (name: string): Session => ({ name, agent: "", waiter: null, lastSeen: 0, queue: [], thinkingSince: 0, doing: "", plan: [], step: 0, lessonDir: null, lessonSent: true, offered: new Set(), reply: "", answer: null, lastPath: "", lastTab: "", lessonTab: "", lastOrigin: "", noteAt: 0, ackAt: 0, postedAt: 0, startedAt: 0 });
+  // The Claude Code that we start ourselves. Only the desktop app gets to it: a web page can't set it to work.
+  const own = { ...fresh(OWN), agent: "Claude" };
+  const coder = new Coder(own, secret, () => quick.seen, (ask, say) => quick.learn(ask, say));
   const session = (name: string): Session => {
-    let s = sessions.get(name);
-    if (!s) {
-      s = { name, agent: "", waiter: null, lastSeen: 0, queue: [], thinkingSince: 0, doing: "", plan: [], step: 0, lessonDir: null, lessonSent: true, offered: new Set(), reply: "", answer: null, lastPath: "", lastTab: "", lessonTab: "", lastOrigin: "", noteAt: 0, ackAt: 0, postedAt: 0, startedAt: 0 };
-      sessions.set(name, s);
-    }
+    const s = name === OWN ? own : (sessions.get(name) ?? fresh(name));
+    if (s !== own) sessions.set(name, s);
     return s;
   };
-  const listening = (s: Session) => s.waiter !== null || Date.now() - s.lastSeen < LISTENING_GRACE_MS;
+  const find = (name: string, desktop: boolean) => (desktop && name === OWN ? own : sessions.get(name));
+  const listening = (s: Session) => s === own || s.waiter !== null || Date.now() - s.lastSeen < LISTENING_GRACE_MS;
   const who = (s?: Session) => (s && s.agent) || lastAgent || "Claude";
   const stateOf = (s: Session) => (s.thinkingSince ? "thinking" : listening(s) ? "listening" : "away");
-  const live = () => [...sessions.values()].filter((s) => s.thinkingSince || listening(s));
+  const live = (desktop = false) => {
+    const theirs = [...sessions.values()].filter((s) => s.thinkingSince || listening(s));
+    return theirs.length || !desktop || !coder.on ? theirs : [own];
+  };
 
   const waiting = (s: Session) => Boolean(s.answer || (s.lessonDir && !s.lessonSent));
   const forTab = (s: Session, tab: string | null) => !s.lessonTab || s.lessonTab === tab;
   // A page that has not picked a session still gets a lesson when one session has one to play,
   // so a lesson posted without a note is not stranded behind "choose" by a second listener.
-  const pick = (asked: string | null, unsentOnly = false): Session | undefined => {
-    if (asked) return sessions.get(asked);
-    const all = live();
+  const pick = (asked: string | null, desktop: boolean, unsentOnly = false): Session | undefined => {
+    if (asked) return find(asked, desktop);
+    // It may have begun before one of theirs was there.
+    if (desktop && unsentOnly && waiting(own)) return own;
+    const all = live(desktop);
     if (all.length === 1) return all[0];
     return all
       .filter((s) => (unsentOnly ? waiting(s) : s.lessonDir))
       .sort((a, b) => b.postedAt - a.postedAt)[0];
   };
 
-  function report(name: string | null, tab: string | null = null) {
-    const list = live().map((s) => ({ id: s.name, state: stateOf(s) }));
-    const s = pick(name, true);
+  function report(name: string | null, tab: string | null, desktop: boolean) {
+    const list = live(desktop).map((s) => ({ id: s.name, state: stateOf(s) }));
+    const s = pick(name, desktop, true);
     if (!s) return { claude: list.length ? "choose" : "away", sessions: list, session: null, agent: who(), lesson: false, queued: unaddressed.length };
     const planned = s.thinkingSince && s.plan.length ? `Step ${s.step} of ${s.plan.length} · ${s.plan[s.step - 1]}` : "";
     const mine = Boolean(tab) && tab === s.lastTab;
     return {
       claude: stateOf(s),
       session: s.name,
+      own: s === own,
       sessions: list,
       agent: who(s),
       since: s.thinkingSince || null,
@@ -249,18 +259,21 @@ async function serve(): Promise<void> {
       step: mine && s.thinkingSince ? s.step : 0,
       reply: mine ? s.reply : "",
       lesson: waiting(s) && forTab(s, tab),
+      // When its last answer came.
+      posted: s.postedAt,
       queued: s.queue.length,
     };
   }
 
-  function deliver(line: string, to: string | null): string | null {
-    const candidates = live();
-    const target = to ? sessions.get(to) : candidates.length === 1 ? candidates[0] : null;
+  function deliver(line: string, to: string | null, desktop: boolean): string | null {
+    const candidates = live(desktop);
+    const target = to ? find(to, desktop) : candidates.length === 1 ? candidates[0] : null;
     if (!target) {
       unaddressed.push(line);
       return null;
     }
-    if (target.waiter) {
+    if (target === own) coder.add(line);
+    else if (target.waiter) {
       const hand = target.waiter;
       target.waiter = null;
       Object.assign(target, { thinkingSince: Date.now(), doing: "reading your note", reply: "" });
@@ -296,6 +309,7 @@ async function serve(): Promise<void> {
       lastAgent = agent;
     }
     const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {};
+    if (pathname === "/internal/may") return json(await coder.may(body as Parameters<Coder["may"]>[0]));
     if (pathname === "/internal/next") {
       s.lastSeen = Date.now();
       const line = s.queue.shift() ?? (live().length <= 1 ? unaddressed.shift() : undefined);
@@ -404,8 +418,8 @@ async function serve(): Promise<void> {
         const desktop = DESKTOP_ORIGINS.has(req.headers.get("origin") || "");
         if (req.method === "GET" && SCRIPTS.has(name)) {
           const file = Bun.file(new URL(`./${name}`, import.meta.url));
-          // The hotkey was just pressed, so a question is seconds away.
-          if (desktop && name === "point.js") {
+          // A hotkey was just pressed, so a question is seconds away.
+          if (desktop && (name === "point.js" || name === "hands.js")) {
             quick.ready();
             voice.ready();
           }
@@ -438,14 +452,29 @@ async function serve(): Promise<void> {
         const tab = url.searchParams.get("tab");
         if (req.method === "GET" && pathname === "/status") {
           if (desktop) quick.warm();
-          return json({ ...report(asked, tab), quick: desktop && quick.on }, 200, headers);
+          return json({ ...report(asked, tab, desktop), quick: desktop && quick.on }, 200, headers);
+        }
+        if (req.method === "POST" && pathname === "/stop" && desktop) {
+          return json({ stopped: coder.stop() }, 200, headers);
+        }
+        // They said no to a question of our own Claude Code.
+        if (req.method === "POST" && pathname === "/no" && desktop) {
+          coder.refused(await req.text());
+          return json({ ok: true }, 200, headers);
         }
         if (req.method === "POST" && pathname === "/say") return new Response(voice.say(await req.text()), { headers });
+        // Hands-free, no hotkey says that a question is coming. Somebody who starts to talk may be asking one.
+        if (req.method === "POST" && pathname === "/ready" && desktop) {
+          voice.ready();
+          return json({ ok: true }, 200, headers);
+        }
         // Only the desktop app can show it the screen and carry out what it says.
         if (req.method === "POST" && pathname === "/quick") {
           if (!desktop) return json({ error: "the desktop app only" }, 403, headers);
           try {
-            return json(await quick.look(JSON.parse(await req.text()) as Look), 200, headers);
+            voice.ready();
+            const look = JSON.parse(await req.text()) as Look;
+            return json(await coder.aside(look, () => quick.look(look)), 200, headers);
           } catch (e) {
             return json({ error: e instanceof Error ? e.message : String(e) }, 502, headers);
           }
@@ -456,7 +485,7 @@ async function serve(): Promise<void> {
         if (pathname === "/lesson/video") {
           const wanted = url.searchParams.get("recent");
           const fromRecent = wanted ? recent.find((r) => r.id === wanted) : null;
-          const dir = fromRecent ? fromRecent.dir : pick(asked)?.lessonDir;
+          const dir = fromRecent ? fromRecent.dir : pick(asked, desktop)?.lessonDir;
           if (!dir) return json({ state: "none", error: "no lesson to save" }, 404, headers);
           const job = videoJobs.get(dir);
           if (req.method === "GET") return json(job ?? { state: "idle" }, 200, headers);
@@ -464,7 +493,7 @@ async function serve(): Promise<void> {
           return json(startVideo(dir), 200, headers);
         }
         if (req.method === "POST" && pathname === "/lesson/started") {
-          const s = pick(asked);
+          const s = pick(asked, desktop);
           if (s) {
             s.startedAt = Date.now();
             timings.unshift({ note: s.noteAt, ack: s.ackAt, posted: s.postedAt, started: s.startedAt });
@@ -501,7 +530,7 @@ async function serve(): Promise<void> {
           return json({ ...lesson, assetBase: `/recent/${item.id}/` }, 200, headers);
         }
         if (req.method === "GET" && pathname === "/lesson/live") {
-          const s = pick(asked);
+          const s = pick(asked, desktop);
           if (!s || !s.lessonDir) return json({ version: 0 }, 200, headers);
           const file = Bun.file(`${s.lessonDir}/lesson.json`);
           if (!(await file.exists())) return json({ version: 0 }, 200, headers);
@@ -510,11 +539,12 @@ async function serve(): Promise<void> {
           return json({ ...data, version: file.lastModified, assetBase: "/lesson/" }, 200, headers);
         }
         if (req.method === "GET" && pathname === "/lesson") {
-          const s = pick(asked, true);
+          const s = pick(asked, desktop, true);
           if (!s || !waiting(s) || !forTab(s, tab)) return new Response(null, { status: 204, headers });
           if (s.answer) {
             const { answer } = s;
             s.answer = null;
+            if (s === own) coder.seen(answer);
             return json({ answer, session: s.name }, 200, headers);
           }
           s.lessonSent = true;
@@ -522,7 +552,7 @@ async function serve(): Promise<void> {
           return json({ ...lesson, session: s.name }, 200, headers);
         }
         if (req.method === "GET" && /^\/lesson\/[\w.-]+\.(?:mp3|wav|png|jpe?g|gif|webp|svg)$/i.test(pathname)) {
-          const s = pick(asked);
+          const s = pick(asked, desktop);
           const file = s && s.lessonDir ? Bun.file(`${s.lessonDir}/${pathname.slice("/lesson/".length)}`) : null;
           if (!file || !(await file.exists())) return new Response("not found", { status: 404, headers });
           return new Response(file, { headers: { ...headers, "Content-Type": audioType(pathname) } });
@@ -532,7 +562,7 @@ async function serve(): Promise<void> {
           let line: string;
           let to: string | null = null;
           try {
-            const note = JSON.parse(raw) as { kind?: string; note?: string; verified?: boolean; to?: string; origin?: string; newSite?: boolean };
+            const note = JSON.parse(raw) as { kind?: string; note?: string; verified?: boolean; to?: string; origin?: string; newSite?: boolean; asked?: string };
             to = note.to ?? null;
             const from = req.headers.get("origin") || "unknown";
             note.origin = from;
@@ -541,11 +571,13 @@ async function serve(): Promise<void> {
               seen.add(from);
               await Bun.write(SEEN_FILE, JSON.stringify([...seen], null, 2));
             }
-            const target = to ? sessions.get(to) : live().length === 1 ? live()[0] : undefined;
+            const target = to ? find(to, desktop) : live(desktop).length === 1 ? live(desktop)[0] : undefined;
             if (note.kind === "followup" || note.kind === "answer") note.verified = Boolean(target && target.offered.has(note.note ?? ""));
             const { url: page, tab: fromTab } = note as { url?: string; tab?: string };
             if (target && fromTab) target.lastTab = String(fromTab).slice(0, 40);
             if (target) target.noteAt = Date.now();
+            // Only our own Claude Code asks for a yes this way.
+            if (target !== own) delete note.asked;
             if (target) target.lastOrigin = from;
             if (target && page) {
               try {
@@ -556,8 +588,8 @@ async function serve(): Promise<void> {
           } catch {
             line = JSON.stringify({ status: "unreadable", raw: raw.slice(0, 2000) });
           }
-          const deliveredTo = deliver(line, to);
-          return json({ ok: true, ...report(deliveredTo), deliveredTo }, 200, headers);
+          const deliveredTo = deliver(line, to, desktop);
+          return json({ ok: true, ...report(deliveredTo, tab, desktop), deliveredTo }, 200, headers);
         }
         return new Response("not found", { status: 404, headers });
       },
@@ -566,6 +598,8 @@ async function serve(): Promise<void> {
     fail(`Port ${PORT} is busy: a chalktalk helper is already running. Check it with: bun listen.ts status`);
   }
 
+  process.on("exit", () => coder.close());
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
   await mkdir(HOME, { recursive: true });
   await Bun.write(TOKEN_FILE, secret);
   await chmod(TOKEN_FILE, 0o600);
@@ -604,6 +638,7 @@ async function startHelper(): Promise<boolean> {
 }
 
 async function start(): Promise<void> {
+  if (process.env.CHALKTALK_SESSION) fail("You are listening already. What they say comes to you as your next message.");
   if (!(await helperUp()) && !(await startHelper())) fail("The chalktalk helper did not start. Run: bun listen.ts serve");
   const app = Bun.spawn(["bun", fileURLToPath(new URL("./desktop.ts", import.meta.url)), "start"], { stdout: "inherit", stderr: "inherit" });
   await app.exited;
@@ -785,8 +820,10 @@ async function wait(): Promise<void> {
 
 const waiterFile = () => `${HOME}/wait-${sessionName}.pid`;
 
-// Only one waiter per session: a second one would split the user's notes between two processes.
+// Only one waiter per session: a second one would split the user's notes between two processes. Our own Claude Code gets
+// its notes from the helper itself.
 async function ensureWaiter(): Promise<void> {
+  if (process.env.CHALKTALK_SESSION) return;
   const file = waiterFile();
   if (await Bun.file(file).exists()) {
     const pid = Number((await Bun.file(file).text()).trim());

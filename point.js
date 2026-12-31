@@ -3,7 +3,9 @@
     if (window.__sketchPoint && window.__sketchPoint.active) window.__sketchPoint.stop();
   } catch {}
   window.__sketchPoint = null;
-  if (window.__chalktalkQuick) window.__chalktalkQuick.clear();
+  // The slow half's question that was up when they opened this. What they type can be the answer.
+  const asks = window.__chalktalkQuick?.asks?.();
+  if (window.__chalktalkQuick && !window.__chalktalkSaid) window.__chalktalkQuick.clear();
   if (window.__chalktalkWaiting) window.__chalktalkWaiting();
   window.__chalktalkWaiting = null;
 
@@ -45,6 +47,17 @@
     window.__chalktalkMode = null;
     layer.style.display = "none";
   }
+  // Hands-free, there was no box: { note: what they said, told: what the quick half already said or did }
+  const SAID = window.__chalktalkSaid;
+  window.__chalktalkSaid = null;
+  if (SAID) {
+    hint.remove();
+    layer.style.pointerEvents = "none";
+    layer.style.background = "transparent";
+    state.status = "done";
+    state.note = SAID.note;
+    state.mode = "ask";
+  }
   document.documentElement.append(layer);
 
   let sessions = [];
@@ -70,7 +83,7 @@
     .then((r) => r.json())
     .then(async (s) => {
       if (s.agent) agent = s.agent;
-      if (s.lesson && s.session) {
+      if (s.lesson && s.session && !SAID) {
         const lesson = await (await fetch(`http://127.0.0.1:47321/lesson?session=${encodeURIComponent(s.session)}&tab=${TAB}&${K}`)).json();
         (0, eval)(await (await fetch("http://127.0.0.1:47321/explain.js")).text());
         stop();
@@ -82,6 +95,10 @@
         return;
       }
       sessions = (s.sessions || []).filter((x) => x.state !== "away");
+      if (SAID) {
+        if (sessions.length && !sessions.some((x) => x.id === chosen)) chosen = sessions[0].id;
+        return hand(SAID.told);
+      }
       quick = Boolean(SCREEN && SCREEN.look && s.quick);
       if (quick) (0, eval)(await (await fetch("http://127.0.0.1:47321/quick.js")).text());
       if (!sessions.length && !quick) {
@@ -170,6 +187,7 @@
     if (points.length > 2) state.strokes.push({ points, path });
     else path.remove();
     points = null;
+    if (window.__chalktalkHands) window.__chalktalkHands.circled();
   });
   ["click", "mousedown", "mouseup", "contextmenu", "wheel"].forEach((type) => layer.addEventListener(type, swallow, { passive: false }));
 
@@ -306,7 +324,7 @@
   let pill = null;
   let pillBody = null;
   let waiting = true;
-  function showPill(color, text, plan = [], step = 0, reply = "") {
+  function showPill(color, text, plan = [], step = 0, reply = "", own = false) {
     if (!pill) {
       pill = document.createElement("div");
       pill.style.cssText =
@@ -360,6 +378,19 @@
     const words = document.createElement("span");
     words.textContent = text;
     head.append(dot, words);
+    // A session of theirs is stopped where it runs. Our own runs nowhere they can see.
+    if (own) {
+      const halt = document.createElement("button");
+      halt.type = "button";
+      halt.textContent = "Stop";
+      halt.style.cssText = "font:inherit;margin-left:auto;padding:1px 10px;border-radius:999px;border:1px solid #fff5;background:transparent;color:#fff;cursor:pointer";
+      halt.addEventListener("click", (e) => {
+        e.stopPropagation();
+        fetch("http://127.0.0.1:47321/stop", { method: "POST" });
+        SCREEN.done();
+      });
+      head.append(halt);
+    }
     pillBody.append(head);
   }
 
@@ -386,6 +417,7 @@
         if (s.session && !window.__sketchSession) window.__sketchSession = s.session;
         if (s.agent) agent = s.agent;
         if (s.lesson) {
+          window.__chalktalkWaiting = null;
           const lesson = await (await fetch(`http://127.0.0.1:47321/lesson${q}`)).json();
           (0, eval)(await (await fetch("http://127.0.0.1:47321/explain.js")).text());
           if (pill) pill.remove();
@@ -396,9 +428,13 @@
         if (s.claude === "thinking") {
           const secs = Math.round((Date.now() - s.since) / 1000);
           const clock = `${secs >= 60 ? `${Math.floor(secs / 60)}m ` : ""}${secs % 60}s`;
-          showPill("#EF9F27", s.plan && s.plan.length ? `${who()} is thinking · ${clock}` : `${who()} is thinking${s.doing ? ` · ${s.doing}` : ""} · ${clock}`, s.plan || [], s.step || 0, s.reply || "");
+          showPill("#EF9F27", s.plan && s.plan.length ? `${who()} is thinking · ${clock}` : `${who()} is thinking${s.doing ? ` · ${s.doing}` : ""} · ${clock}`, s.plan || [], s.step || 0, s.reply || "", s.own);
         } else if (s.claude === "listening") showPill("#1D9E75", `${who()} is listening · your note is queued`);
-        else showPill("#888780", `No ${who()} session is listening · your note is saved · paste "${LISTEN}" into a Claude Code session`);
+        else if (SCREEN) return over(`${who()} stopped without an answer for your screen. Look in its session.`);
+        else if (pill) {
+          pill.remove();
+          pill = null;
+        }
         again(1500);
       })
       .catch(() => {
@@ -406,6 +442,35 @@
         showPill("#E24B4A", "Chalktalk is off · your note is on your clipboard");
         again(3000);
       });
+  }
+
+  // The box on the right shows how far it is, until the answer is there.
+  function follow() {
+    waiting = true;
+    waitForLesson(Date.now() + 60 * 60 * 1000);
+  }
+
+  // A line at the bottom, for as long as it takes to read it.
+  let line = null;
+  async function tell(text) {
+    if (line) line.remove();
+    const mine = (line = document.createElement("div"));
+    line.style.cssText =
+      "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;pointer-events:none";
+    line.textContent = text;
+    layer.append(line);
+    await new Promise((read) => setTimeout(read, 3000 + text.length * 50));
+    mine.remove();
+  }
+
+  // Nobody works on it, so nothing stays on their screen. In the desktop app, an answer that still comes opens by itself.
+  async function over(text) {
+    if (pill) pill.remove();
+    pill = null;
+    if (SCREEN) SCREEN.rest(true);
+    const mine = window.__sketchPoint;
+    await tell(text);
+    if (SCREEN && mine.active) SCREEN.done();
   }
 
   function settle(status) {
@@ -433,6 +498,71 @@
     state.bbox = Object.fromEntries(Object.entries(box).map(([k, v]) => [k, Math.round(v)]));
     if (!SCREEN) state.targets = findTargets(box);
     askNote(box);
+  }
+
+  // To the session, with the screenshot and what the quick half already said or did.
+  async function hand(told = []) {
+    if (SCREEN) await readScreen(state.bbox);
+    const top = state.targets[0] || {};
+    const where = SCREEN
+      ? `on screen, in ${(state.screen && state.screen.app) || "an app"}${state.screen && state.screen.window ? ` (${state.screen.window})` : ""}${state.screen && state.screen.url ? ` at ${state.screen.url}` : ""}`
+      : `on ${location.href}`;
+    const summary = [
+      `Chalktalk: I circled something ${where}`,
+      `Circled: ${top.ariaLabel || top.label || top.text || top.tag || "an area"}${top.role ? ` (${top.role}${top.checked ? `, checked=${top.checked}` : ""})` : ""}`,
+      top.context ? `In: ${top.context}` : null,
+      `Box: ${JSON.stringify(state.bbox)} in a ${innerWidth}x${innerHeight} viewport`,
+      `What's wrong: ${state.note || "(no note)"}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (!SAID) navigator.clipboard.writeText(summary).catch(() => {});
+    const pageText = SCREEN
+      ? ((state.screen && state.screen.texts) || []).join("\n")
+      : (document.body.innerText || "").replace(/\n{3,}/g, "\n\n").slice(0, 15000);
+    fetch(`http://127.0.0.1:47321/point?${K}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ summary, ...result(), asked: SAID ? SAID.asked : asks, strokes: undefined, already: told.length ? told : undefined, pageText, surface: SCREEN ? "screen" : "page", to: chosen || undefined, tab: window.__sketchTab }),
+    })
+      .then((r) => r.json())
+      .then((s) => {
+        if (s.deliveredTo) window.__sketchSession = s.deliveredTo;
+        if (s.agent) agent = s.agent;
+        if (SAID) return window.__chalktalkHands?.follow();
+        if (s.deliveredTo) tell(`${who()} is thinking. The answer will show here.`);
+        else over(`Saved. No ${who()} session is listening; paste "${LISTEN}" into one and it picks this up.`);
+        if (s.deliveredTo || !SCREEN) follow();
+      })
+      .catch(() => (SAID ? window.__chalktalkHands?.show("Chalktalk is off, so nobody got that.") : over(`Chalktalk is off. Your note is on your clipboard: paste it into ${who()}.`)));
+  }
+
+  // Tells whoever heard the question that something came of it.
+  let heeded = null;
+  function ask(grown = false) {
+    if (!SCREEN) return hand();
+    // Sent before the helper has said who is there, a quick question must wait, not go to the session.
+    started.then(() => {
+      if (!quick || !window.__chalktalkQuick) return hand();
+      window.__chalktalkQuick.answer({
+        ask: state.note || "What is this?",
+        circled: state.bbox,
+        grown,
+        offer: asks,
+        agent: who,
+        settle: () => heeded && heeded(),
+        handOver: hand,
+      });
+    });
+  }
+
+  // Hands-free, what they say goes with what they circled. It comes again when their sentence has grown. Answers
+  // whether it was taken: not while they still draw, and not when they are typing.
+  let hear = null;
+  function say(words, settled) {
+    if (state.status === "drawing" && state.strokes.length && !points) finish();
+    heeded = settled;
+    return Boolean(hear) && hear(words);
   }
 
   function askNote(box) {
@@ -483,70 +613,21 @@
     });
     panel.append(note, foot);
     layer.append(panel);
-    const close = () => {
+    const close = (grown) => {
       state.note = note.value.trim();
       if (!state.note && !state.bbox) return cancel();
       panel.remove();
       settle("done");
       svg.style.transition = "opacity 1.2s ease .6s";
       svg.style.opacity = "0";
-      if (!SCREEN) return hand();
-      // Sent before the helper has said who is there, a quick question must wait, not go to the session.
-      started.then(() => {
-        if (!quick || !window.__chalktalkQuick) return hand();
-        window.__chalktalkQuick.answer({
-          ask: state.note || "What is this?",
-          circled: state.bbox,
-          agent: () => (sessions.length ? who() : ""),
-          handOver: hand,
-        });
-      });
+      ask(grown);
     };
-    // To the session, with the screenshot and what the quick half already said or did.
-    const hand = async (told = []) => {
-      if (SCREEN) await readScreen(state.bbox);
-      const top = state.targets[0] || {};
-      const where = SCREEN
-        ? `on screen, in ${(state.screen && state.screen.app) || "an app"}${state.screen && state.screen.window ? ` (${state.screen.window})` : ""}${state.screen && state.screen.url ? ` at ${state.screen.url}` : ""}`
-        : `on ${location.href}`;
-      const summary = [
-        `Chalktalk: I circled something ${where}`,
-        `Circled: ${top.ariaLabel || top.label || top.text || top.tag || "an area"}${top.role ? ` (${top.role}${top.checked ? `, checked=${top.checked}` : ""})` : ""}`,
-        top.context ? `In: ${top.context}` : null,
-        `Box: ${JSON.stringify(state.bbox)} in a ${innerWidth}x${innerHeight} viewport`,
-        `What's wrong: ${state.note || "(no note)"}`,
-      ]
-        .filter(Boolean)
-        .join("\n");
-      const toast = document.createElement("div");
-      toast.style.cssText =
-        "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:999px;background:#2c2c2a;color:#fff;font:14px system-ui,sans-serif;pointer-events:none";
-      layer.append(toast);
-      const shown = (text) => {
-        toast.textContent = text;
-        setTimeout(() => toast.remove(), 4000);
-      };
-      navigator.clipboard.writeText(summary).catch(() => {});
-      const pageText = SCREEN
-        ? ((state.screen && state.screen.texts) || []).join("\n")
-        : (document.body.innerText || "").replace(/\n{3,}/g, "\n\n").slice(0, 15000);
-      fetch(`http://127.0.0.1:47321/point?${K}`, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain" },
-        body: JSON.stringify({ summary, ...result(), strokes: undefined, already: told.length ? told : undefined, pageText, surface: SCREEN ? "screen" : "page", to: chosen || undefined, tab: window.__sketchTab }),
-      })
-        .then((r) => r.json())
-        .then((s) => {
-          if (s.deliveredTo) window.__sketchSession = s.deliveredTo;
-          if (s.agent) agent = s.agent;
-          shown(
-            s.claude === "thinking"
-              ? `${who()} is thinking. The answer will show here.`
-              : `Saved. No ${who()} session is listening; paste "${LISTEN}" into one and it picks this up.`,
-          );
-          waitForLesson(Date.now() + 60 * 60 * 1000);
-        })
-        .catch(() => shown(`Chalktalk is off. Your note is on your clipboard: paste it into ${who()}.`));
+    hear = (words) => {
+      const first = state.status === "talking";
+      if (first && note.value.trim()) return false;
+      note.value = words;
+      close(!first);
+      return true;
     };
     note.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -616,6 +697,6 @@
     return "drawing layer removed";
   }
 
-  window.__sketchPoint = { active: true, wait, stop, result };
+  window.__sketchPoint = { active: true, wait, stop, result, say, follow, open: () => state.status === "drawing" || state.status === "talking" };
   return "drawing layer on";
 })();
