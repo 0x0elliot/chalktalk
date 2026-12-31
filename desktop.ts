@@ -152,7 +152,8 @@ async function bundle(): Promise<void> {
   await cp(join(PROJECT, "icons", "icon.icns"), join(MADE, "Contents", "Resources", "icon.icns"));
   // Hands-free needs what came with macOS 26. An older Mac can't build it, and gets the app without it.
   const ears = join(dirname(inside(MADE)), "ears");
-  const made = await $`swiftc -O -parse-as-library ${join(PROJECT, "ears.swift")} -o ${ears}`.quiet().nothrow();
+  const made = await $`swiftc -O -parse-as-library ${join(PROJECT, "ears.swift")} ${join(PROJECT, "voice.swift")} -o ${ears} && ${ears} compile ${join(PROJECT, "voice.mlpackage")} ${join(MADE, "Contents", "Resources", "voice.mlmodelc")}`.quiet().nothrow();
+  if (made.exitCode !== 0) await rm(ears, { force: true });
   if (made.exitCode !== 0) await appendFile(LOG_FILE, `\nThe app has no hands-free, because this didn't build:\n${made.stderr}`);
   await sign(...(made.exitCode === 0 ? [ears] : []), MADE);
 }

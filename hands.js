@@ -206,6 +206,7 @@
     microphone: "No microphone works right now. Check System Settings, Sound, Input, then press ⌃⌥H again.",
     language: "Your Mac couldn't get its speech recognition ready. The first time, that needs the internet. Press ⌃⌥H to try again.",
     stopped: "Hands-free stopped by itself. Press ⌃⌥H to start it again.",
+    voice: "I can't tell your voice any more. Pick “Forget my voice” in the menu, and then “Learn my voice”.",
     claude: "Hands-free needs Claude Code on this Mac.",
   };
   let ending = 0;
@@ -260,10 +261,10 @@
       if (window.Chalktalk) window.Chalktalk.hush();
       // On a busy computer, loading the voice takes a few seconds.
       fetch(`${BASE}/ready`, { method: "POST" });
-    } else if (event.sentence) {
+    } else if (event.sentence || event.other) {
       // This is what they said until that pause. They may have gone on since.
       talking = starts.at(-1) > performance.now() - event.to * 1000;
-      const words = fresh(event);
+      const words = event.other ? "" : fresh(event);
       if (words) understand(words, event.sentence, event.or);
     }
     draw();
@@ -272,10 +273,11 @@
   // A sentence comes at its every pause, longer each time. This gives what's new in it. before: how many of its words had
   // come already. began: when they began to say the rest, or our name before it: "Navi. Yes, do that."
   const count = (words) => words.split(/\s+/).filter(Boolean).length;
-  let last = { sentence: 0, words: "", before: 0, called: 0, began: 0 };
+  // maybe: it knows their voice, and can't tell whether all of this was them.
+  let last = { sentence: 0, words: "", before: 0, called: 0, began: 0, maybe: false };
   // When somebody started to talk, or went on after a pause: the last few times.
   const starts = [];
-  function fresh({ sentence, words, from, to }) {
+  function fresh({ sentence, words, from, to, maybe = false }) {
     const now = performance.now();
     const old = last.sentence === sentence ? last : { words: "", called: 0 };
     const ended = now - to * 1000;
@@ -284,7 +286,7 @@
     const more = grew ? words.split(/\s+/).slice(old.words.split(/\s+/).length).join(" ") : words;
     const began = grew ? (starts.findLast((at) => at < ended) ?? ended) : now - from * 1000;
     const name = called(more) == null ? old.called : began;
-    last = { sentence, words, before: count(old.words), called: name, began: name || began };
+    last = { sentence, words, before: count(old.words), called: name, began: name || began, maybe: maybe || Boolean(old.maybe) };
     return theirs(more, began, ended);
   }
 
@@ -349,6 +351,8 @@
       const early = offer ? there !== offers.at(-1) : last.began < since;
       const yes = stop ? false : early ? null : decide(asked.answer, question, Boolean(offer));
       if (yes === undefined || (early && offer && !there && decide(asked.answer, question, true) != null)) return;
+      // What is sent or pushed can't be taken back. So when it can't tell whether that was their voice, it asks.
+      if (last.maybe && !stop && (yes || (offer && yes === null))) return yes || call != null ? doubt(asked) : undefined;
       // They may be talking to somebody, who has just asked them something too. Quick mode finds out who a yes is for.
       if (yes !== null && !stop && offer && call == null && apart(saying.before, offer)) return begin(saying.words, sentence, { before: saying.before, whole: true });
       if (yes) return sure(asked);
@@ -402,6 +406,14 @@
     if (question === asked && question.answer === answer) question.choose(true, answer);
   }
 
+  // With our name, there is enough to tell their voice by.
+  function doubt(question) {
+    const words = "Was that you? Say it once more, with my name.";
+    show(words);
+    if (!question.doubted) window.__chalktalkQuick.speak(words);
+    question.doubted = true;
+  }
+
   async function halt() {
     const { stopped } = await (await fetch(`${BASE}/stop`, { method: "POST" })).json();
     if (stopped) show("Stopped.");
@@ -438,7 +450,7 @@
   async function begin(heard, sentence, { sure = false, before = lately(), grown = false, whole = false } = {}) {
     const words = called(heard) || heard;
     sure ||= words !== heard;
-    const mine = (request = { sentence, words, before, began: last.began, again: (longer) => begin(longer, sentence, { sure, before, grown: true, whole }) });
+    const mine = (request = { sentence, words, before, began: last.began, maybe: last.maybe, again: (longer) => begin(longer, sentence, { sure, before, grown: true, whole }) });
     // An offer stays up until it's clear that this is for us.
     if (asked && !asked.offer) asked = null;
     [begun, between, calledAt] = [null, [], -Infinity];
@@ -460,8 +472,8 @@
   }
 
   // The button for this stays under an answer while they talk to others, so it can't just take the last thing it heard.
-  function handOver({ words, before, began }, told) {
-    const it = meant(began);
+  function handOver({ words, before, began, maybe }, told) {
+    const it = maybe ? undefined : meant(began);
     if (it?.offer && decide(words, doing(it.offer), true)) agreed = { offer: it.offer, at: performance.now() };
     window.__chalktalkSaid = { note: before ? `${words} (Just before that: ${before})` : words, told, asked: it && (it.offer || it.say) };
     load("point.js");

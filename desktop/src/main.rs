@@ -45,6 +45,8 @@ struct Tray {
     update: MenuItem<tauri::Wry>,
     #[cfg(target_os = "macos")]
     hands: Option<CheckMenuItem<tauri::Wry>>,
+    #[cfg(target_os = "macos")]
+    mine: MenuItem<tauri::Wry>,
 }
 
 fn config_path() -> PathBuf {
@@ -863,11 +865,14 @@ fn hands_free(app: AppHandle, on: bool) {
         return;
     }
     if on {
-        let _ = start_listening(&app);
+        let _ = start_listening(&app, false);
     } else if let Some(mut child) = EARS.lock().unwrap().take() {
         let _ = child.kill();
         let _ = child.wait();
         tell_page(&app, r#"{"off":true}"#);
+    }
+    if !on {
+        go_on_after_learning(&app);
     }
     if let Some(item) = app.state::<Tray>().hands.as_ref() {
         let _ = item.set_checked(listening());
@@ -883,11 +888,12 @@ fn tell_page(app: &AppHandle, event: &str) {
 
 /// Everything it hears goes to the page, a line for each event.
 #[cfg(target_os = "macos")]
-fn start_listening(app: &AppHandle) -> Option<()> {
+fn start_listening(app: &AppHandle, learning: bool) -> Option<()> {
     use std::io::{BufRead, BufReader};
     let window = overlay(app)?;
-    let mut child = Command::new(ears()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = Command::new(ears()?).args(learning.then_some("learn")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let (id, heard) = (child.id(), child.stdout.take()?);
+    LEARNING.store(learning, Ordering::SeqCst);
     *EARS.lock().unwrap() = Some(child);
     if !app.state::<Overlay>().showing.load(Ordering::SeqCst) {
         come_over(&window);
@@ -895,7 +901,7 @@ fn start_listening(app: &AppHandle) -> Option<()> {
         set_level(&window, OVER_MENU_BAR);
         show_beside(&window);
     }
-    tell_page(app, "{}");
+    tell_page(app, if learning { r#"{"learn":true}"# } else { "{}" });
     let app = app.clone();
     std::thread::spawn(move || {
         let mut problem = false;
@@ -921,8 +927,53 @@ fn start_listening(app: &AppHandle) -> Option<()> {
         if let Some(item) = app.state::<Tray>().hands.as_ref() {
             let _ = item.set_checked(false);
         }
+        let _ = app.state::<Tray>().mine.set_text(mine_label());
+        go_on_after_learning(&app);
     });
     Some(())
+}
+
+/// What voice.swift keeps of their voice. While that's there, hands-free hears nobody else.
+#[cfg(target_os = "macos")]
+fn my_voice() -> PathBuf {
+    config_path().with_file_name("my-voice.json")
+}
+
+#[cfg(target_os = "macos")]
+fn mine_label() -> &'static str {
+    if my_voice().exists() { "Forget my voice" } else { "Learn my voice…" }
+}
+
+/// It gets to know their voice right now, and hands-free was on before that.
+#[cfg(target_os = "macos")]
+static LEARNING: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static WAS_ON: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+fn go_on_after_learning(app: &AppHandle) {
+    if LEARNING.swap(false, Ordering::SeqCst) && WAS_ON.swap(false, Ordering::SeqCst) {
+        hands_free(app.clone(), true);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn learn_or_forget(app: &AppHandle) {
+    let was = listening();
+    // They changed their mind.
+    let stop = LEARNING.load(Ordering::SeqCst);
+    hands_free(app.clone(), false);
+    if stop {
+        return;
+    }
+    if my_voice().exists() {
+        let _ = std::fs::remove_file(my_voice());
+        let _ = app.state::<Tray>().mine.set_text(mine_label());
+        hands_free(app.clone(), was);
+    } else {
+        WAS_ON.store(was, Ordering::SeqCst);
+        let _ = start_listening(app, true);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1296,8 +1347,10 @@ fn main() {
             #[cfg(target_os = "macos")]
             let hands = ears().map(|_| CheckMenuItemBuilder::with_id("hands-free", "Hands-free").accelerator("Ctrl+Alt+H").checked(false).build(app)).transpose()?;
             #[cfg(target_os = "macos")]
+            let mine = MenuItemBuilder::with_id("my-voice", mine_label()).build(app)?;
+            #[cfg(target_os = "macos")]
             if let Some(item) = &hands {
-                menu = menu.item(item);
+                menu = menu.item(item).item(&mine);
             }
             let menu = menu.item(&voice).separator().item(&quit).build()?;
             let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("Chalktalk");
@@ -1311,6 +1364,8 @@ fn main() {
                     "quit" => app.exit(0),
                     #[cfg(target_os = "macos")]
                     "hands-free" => hands_free(app.clone(), !listening()),
+                    #[cfg(target_os = "macos")]
+                    "my-voice" => learn_or_forget(app),
                     #[cfg(target_os = "macos")]
                     "update" => update(app.clone()),
                     id => {
@@ -1330,6 +1385,8 @@ fn main() {
                 menu,
                 #[cfg(target_os = "macos")]
                 hands,
+                #[cfg(target_os = "macos")]
+                mine,
             });
             #[cfg(target_os = "macos")]
             {
